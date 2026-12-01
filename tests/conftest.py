@@ -50,6 +50,8 @@ def test_config(tmp_path, monkeypatch) -> Config:
         logs_dir=tmp_path / "logs",
         data_dir=tmp_path / "data",
         log_format="text",
+        drift_window_size=500,
+        drift_min_samples=50,
         enable_auth=False,
         api_key=TEST_API_KEY,
     )

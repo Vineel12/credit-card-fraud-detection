@@ -1,7 +1,7 @@
 # Training report - v2.0
 
 - Data: `creditcard.csv`. Split: train 170,884 / validation 56,961 / test 56,962 (stratified)
-- Training time: 12.9 s, best_iteration: 705
+- Training time: 16.0 s, best_iteration: 705
 - scale_pos_weight: sqrt (24.0)
 - Threshold: **0.7741**, chosen on validation by `f1` (costs: missed fraud 100, false alarm 5)
 - Test probability range: min 0.0000, median 0.0000, max 1.0000

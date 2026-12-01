@@ -1,0 +1,89 @@
+# Alert rules for the fraud detection API.
+# Every metric used here is exported by the app; tests/unit/test_monitoring_config.py
+# fails if a rule refers to a metric that does not exist.
+groups:
+  - name: fraud-api-availability
+    rules:
+      - alert: FraudAPIDown
+        expr: up{job="fraud-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Fraud API is not reachable
+          description: Prometheus could not scrape {{ $labels.instance }} for 1 minute.
+
+      - alert: FraudModelNotLoaded
+        # fraud_model_info is 1 when a model is loaded and 0 when not
+        expr: max(fraud_model_info) < 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: API is running without a model
+          description: /health/ready returns 503 and every prediction fails. Train or mount a model.
+
+      - alert: FraudAPIHighErrorRate
+        expr: |
+          sum(rate(api_requests_total{status_code=~"5.."}[5m]))
+            / clamp_min(sum(rate(api_requests_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: More than 5% of requests fail with 5xx
+          description: "Error rate is {{ $value | humanizePercentage }}. Check the API logs (search by request_id)."
+
+      - alert: FraudAPIHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(api_request_duration_seconds_bucket{endpoint=~"/api/v1/.*"}[5m]))
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Prediction p95 latency above 500 ms
+          description: "p95 latency is {{ $value | humanizeDuration }}."
+
+      - alert: FraudAPIClientsRateLimited
+        expr: sum(rate(api_requests_total{status_code="429"}[5m])) > 1
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: Clients are being rate limited
+          description: More than 1 request/s is rejected with 429. Raise RATE_LIMIT_* or find the client.
+
+  - name: fraud-model-behaviour
+    rules:
+      - alert: FraudRateUnusuallyHigh
+        # The training data has 0.17% fraud; flagging 10x that suggests an attack or a broken input pipeline.
+        expr: |
+          sum(rate(fraud_predictions_total{result="fraud"}[30m]))
+            / clamp_min(sum(rate(fraud_predictions_total[30m])), 1e-9) > 0.02
+          and sum(rate(fraud_predictions_total[30m])) > 0.1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 2% of transactions flagged as fraud
+          description: "Flag rate is {{ $value | humanizePercentage }} over 30 minutes (training data: 0.17%)."
+
+      - alert: FraudFeatureDrift
+        expr: max(fraud_feature_psi) > 0.2
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: Input data has drifted from the training data
+          description: "Highest feature PSI is {{ $value | printf \"%.2f\" }} (> 0.2). See the Drift panel to find the feature; consider retraining."
+
+      - alert: FraudScoreDrift
+        expr: fraud_score_psi > 0.2
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: Model score distribution has shifted
+          description: "Score PSI is {{ $value | printf \"%.2f\" }} (> 0.2) compared with validation data."

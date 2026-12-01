@@ -4,11 +4,12 @@ import time
 from typing import Any, Dict, Iterable
 
 import psutil
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
 from ...models.fraud_detector import FraudDetector
-from ..dependencies import get_fraud_detector, require_api_key
+from ...utils.config import Config
+from ..dependencies import get_config, get_fraud_detector, require_api_key
 
 router = APIRouter()
 
@@ -51,6 +52,17 @@ api_request_duration = Histogram(
 
 active_connections_gauge = Gauge("active_connections", "Requests currently being processed")
 
+feature_psi_gauge = Gauge(
+    "fraud_feature_psi",
+    "Population Stability Index of each feature: recent requests vs. training data (>0.2 = drift)",
+    ["feature"],
+)
+score_psi_gauge = Gauge(
+    "fraud_score_psi",
+    "Population Stability Index of model scores: recent requests vs. validation data",
+)
+drift_window_gauge = Gauge("fraud_drift_window_samples", "Requests in the drift monitoring window")
+
 
 def _sum_samples(metric, sample_name: str, **labels: str) -> float:
     """Sum one sample series across label combinations (optionally filtered by labels)."""
@@ -90,9 +102,38 @@ def update_active_connections(count: int) -> None:
 # --- Endpoints -------------------------------------------------------------
 
 
+def update_drift_gauges(monitor: Any, min_samples: int) -> Dict[str, Any] | None:
+    """Recompute PSI and refresh the drift gauges. Returns the drift summary.
+
+    PSI is only exported once the window holds `min_samples` requests; with
+    fewer, it is too noisy to alert on.
+    """
+    feature_psi_gauge.clear()
+    if monitor is None:
+        drift_window_gauge.set(0)
+        score_psi_gauge.set(float("nan"))
+        return None
+
+    drift = monitor.compute()
+    drift_window_gauge.set(drift["n_samples"])
+    if drift["n_samples"] < min_samples:
+        score_psi_gauge.set(float("nan"))
+        return {**drift, "reported": False}
+
+    for feature, value in drift["features"].items():
+        feature_psi_gauge.labels(feature=feature).set(value)
+    score_psi_gauge.set(drift["score"])
+    return {**drift, "reported": True}
+
+
 @router.get("/")
-def get_metrics(detector: FraudDetector = Depends(get_fraud_detector)) -> Response:
+def get_metrics(
+    request: Request,
+    detector: FraudDetector = Depends(get_fraud_detector),
+    config: Config = Depends(get_config),
+) -> Response:
     """Prometheus scrape endpoint."""
+    update_drift_gauges(getattr(request.app.state, "drift_monitor", None), config.drift_min_samples)
     model_info_gauge.clear()
     model_info_gauge.labels(
         model_version=detector.model_version if detector.is_trained else "none",
@@ -102,8 +143,13 @@ def get_metrics(detector: FraudDetector = Depends(get_fraud_detector)) -> Respon
 
 
 @router.get("/health-metrics", dependencies=[Depends(require_api_key)])
-def get_health_metrics(detector: FraudDetector = Depends(get_fraud_detector)) -> Dict[str, Any]:
-    """System, model and prediction statistics as JSON."""
+def get_health_metrics(
+    request: Request,
+    detector: FraudDetector = Depends(get_fraud_detector),
+    config: Config = Depends(get_config),
+) -> Dict[str, Any]:
+    """System, model, prediction and drift statistics as JSON."""
+    drift = update_drift_gauges(getattr(request.app.state, "drift_monitor", None), config.drift_min_samples)
     memory = psutil.virtual_memory()
     total_predictions = _sum_samples(prediction_counter, "fraud_predictions_total")
     fraud_predictions = _sum_samples(prediction_counter, "fraud_predictions_total", result="fraud")
@@ -125,6 +171,19 @@ def get_health_metrics(detector: FraudDetector = Depends(get_fraud_detector)) ->
             "threshold": detector.threshold,
         },
         "training": detector.training_metrics or {},
+        "drift": (
+            {"enabled": False}
+            if drift is None
+            else {
+                "enabled": True,
+                "window_samples": drift["n_samples"],
+                "reported": drift["reported"],
+                "score_psi": drift["score"] if drift["reported"] else None,
+                "top_feature_psi": dict(sorted(drift["features"].items(), key=lambda kv: -kv[1])[:5])
+                if drift["reported"]
+                else {},
+            }
+        ),
         "api": {
             "total_predictions": total_predictions,
             "fraud_rate": fraud_predictions / total_predictions if total_predictions else 0.0,

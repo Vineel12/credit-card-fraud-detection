@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from .. import __version__
 from ..models.fraud_detector import FraudDetector
+from ..monitoring.drift import DriftMonitor
 from ..utils.config import Config
 from ..utils.logging import setup_logging
 from .audit import AuditLogger
@@ -61,6 +62,11 @@ async def lifespan(app: FastAPI):
         logger.exception("Error loading model")
 
     app.state.detector = detector
+    app.state.drift_monitor = None
+    if detector.is_trained and detector.drift_reference:
+        app.state.drift_monitor = DriftMonitor(detector.drift_reference, config.drift_window_size)
+    elif detector.is_trained:
+        logger.warning("Model has no drift reference (trained before v2.0 tooling); drift monitoring is off")
     app.state.audit_logger = AuditLogger(config.resolved_audit_log_path, config.audit_log_enabled)
     app.state.rate_limit_buckets = {}
 

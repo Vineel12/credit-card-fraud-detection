@@ -65,7 +65,7 @@ def check(args):
 
 
 def docker(args):
-    run("docker", "build", "-f", "deployment/docker/Dockerfile", "-t", "fraud-detection:latest", *args, ".")
+    run("docker", "build", "-t", "fraud-detection:latest", *args, ".")
 
 
 TASKS = {

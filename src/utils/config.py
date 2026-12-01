@@ -70,6 +70,10 @@ class Config(BaseSettings):
     audit_log_enabled: bool = True
     audit_log_path: Path | None = None  # default: <logs_dir>/audit.jsonl
 
+    # Drift monitoring: PSI of recent requests vs. the training data
+    drift_window_size: int = Field(default=1000, ge=10, description="Recent requests kept per process")
+    drift_min_samples: int = Field(default=200, ge=1, description="Minimum window before PSI is reported")
+
     # Security
     enable_auth: bool = False
     api_key: SecretStr = SecretStr("")

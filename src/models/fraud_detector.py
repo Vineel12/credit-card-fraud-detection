@@ -12,6 +12,7 @@ import shap
 import xgboost as xgb
 from sklearn.model_selection import train_test_split
 
+from ..monitoring.drift import build_reference
 from ..utils.config import Config
 from .evaluation import choose_threshold, evaluate, summarize_probabilities
 from .features import DEFAULT_FEATURES, LEGACY_FEATURES, build_features
@@ -66,6 +67,8 @@ class FraudDetector:
         self.is_trained = False
         self.model_version = config.model_version
         self.training_metrics: Dict[str, Any] = {}
+        # Training-time feature/score distributions for drift monitoring
+        self.drift_reference: Dict[str, Any] | None = None
 
         # Decision threshold. FRAUD_THRESHOLD (if set) always wins when a model
         # is loaded; otherwise the value saved with the model is used.
@@ -74,6 +77,10 @@ class FraudDetector:
         )
 
     # ------------------------------------------------------------------ data
+
+    def raw_feature_values(self, df: pd.DataFrame) -> np.ndarray:
+        """Unscaled values of the model's features (used for explanations and drift)."""
+        return build_features(df)[self.feature_names or DEFAULT_FEATURES].to_numpy(dtype=float)
 
     def prepare_features(self, df: pd.DataFrame) -> np.ndarray:
         """Turn raw transactions into the model's input matrix.
@@ -160,6 +167,7 @@ class FraudDetector:
             "xgb_params": params,
             "split_sizes": {"train": len(train_df), "validation": len(val_df), "test": len(test_df)},
         }
+        self.drift_reference = build_reference(self.raw_feature_values(train_df), self.feature_names, p_val)
         self.is_trained = True
         self._setup_explainer()
 
@@ -195,7 +203,7 @@ class FraudDetector:
             raise ValueError("Model and explainer must be initialized")
 
         X = self.prepare_features(df)
-        raw_values = build_features(df)[self.feature_names].to_numpy(dtype=float)
+        raw_values = self.raw_feature_values(df)
         shap_values = self.explainer.shap_values(X)
 
         explanations = []
@@ -249,6 +257,7 @@ class FraudDetector:
             "feature_names": self.feature_names,
             "fraud_threshold": self.threshold,
             "training_metrics": self.training_metrics,
+            "drift_reference": self.drift_reference,
             "training_config": {field: getattr(self.config, field) for field in TRAINING_CONFIG_FIELDS},
         }
         with open(model_dir / f"metadata_{self.model_version}.json", "w") as f:
@@ -288,6 +297,7 @@ class FraudDetector:
             raise FileNotFoundError(f"No model files for version {version!r} in {model_dir}")
 
         self.training_metrics = metadata.get("training_metrics", {})
+        self.drift_reference = metadata.get("drift_reference")
         self._resolve_threshold(metadata)
         self._setup_explainer()
         self.is_trained = True

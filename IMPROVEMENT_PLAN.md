@@ -158,13 +158,26 @@
 
 ## Phase 5 — Deployment and monitoring
 
-- [ ] **5.1 Add a `.dockerignore`.** Without it, `COPY . .` copies the 150 MB CSV, `.venv` and the docs into the image.
-- [ ] **5.2 Rebuild the Dockerfile.** Use a multi-stage build on `python:3.13-slim` (matching the dev environment), install runtime requirements only, run as a non-root user (already done), and point the healthcheck at `/health/` (the trailing slash avoids a redirect).
-- [ ] **5.3 Make docker-compose work.** It references files that don't exist: `Dockerfile.fraud-api`, `nginx.conf`, `prometheus.yml`, `grafana/*`, `init-scripts/`. It also hard-codes passwords, sets `DATABASE_URL` and `ENABLE_HTTPS`, which the app ignores, and uses Kafka/Zookeeper, which the app doesn't use. Fix: a slim compose (API + Prometheus + Grafana), then add other services only when they're actually used.
-- [ ] **5.4 Fix the Prometheus alert rules.** `fraud_detection_rules.yml` refers to metrics the app never exports (`fraud_predictions_fraud_total`, `fraud_api_response_latency_seconds_bucket`, `fraud_api_errors_total`).
-- [ ] **5.5 Add a Grafana dashboard JSON** covering request rate, latency p95, fraud rate and error rate.
+- [x] **5.1 Add a `.dockerignore`.** Without it, `COPY . .` copies the 150 MB CSV, `.venv` and the docs into the image.
+- [x] **5.2 Rebuild the Dockerfile.** Use a multi-stage build on `python:3.13-slim` (matching the dev environment), install runtime requirements only, run as a non-root user (already done), and point the healthcheck at `/health/` (the trailing slash avoids a redirect).
+- [x] **5.3 Make docker-compose work.** It references files that don't exist: `Dockerfile.fraud-api`, `nginx.conf`, `prometheus.yml`, `grafana/*`, `init-scripts/`. It also hard-codes passwords, sets `DATABASE_URL` and `ENABLE_HTTPS`, which the app ignores, and uses Kafka/Zookeeper, which the app doesn't use. Fix: a slim compose (API + Prometheus + Grafana), then add other services only when they're actually used.
+- [x] **5.4 Fix the Prometheus alert rules.** `fraud_detection_rules.yml` refers to metrics the app never exports (`fraud_predictions_fraud_total`, `fraud_api_response_latency_seconds_bucket`, `fraud_api_errors_total`).
+- [x] **5.5 Add a Grafana dashboard JSON** covering request rate, latency p95, fraud rate and error rate.
 - [ ] **5.6 Fix the AWS scripts.** `setup-infrastructure.sh` creates subnets with no route table, so there's no internet access. Its security group opens port 8000 to `0.0.0.0/0`, the listener is HTTP only, and no ECS service is ever created. Better options: Terraform or AWS CDK, or a simpler target such as Render, Fly.io or Railway for a demo.
-- [ ] **5.7 Monitor drift.** `drift_threshold` is configured but unused. Add a PSI or KS check on incoming features and scores against the training distribution, exported as a metric.
+- [x] **5.7 Monitor drift.** `drift_threshold` is configured but unused. Add a PSI or KS check on incoming features and scores against the training distribution, exported as a metric.
+
+### Phase 5 results (done 2026-12-01, except 5.6)
+
+- **New layout:** `Dockerfile` and `compose.yaml` are at the repo root. Monitoring config is in `deployment/monitoring/{prometheus,grafana}`. The old `deployment/docker/` and `prometheus/` folders were removed. CI and `tasks.py` were updated to match.
+- **5.1** `.dockerignore` is an allow-list: only `src/`, `requirements.txt` and native model files (`models/model_*.json`, `metadata_*.json`) are sent to the build.
+- **5.2** The Dockerfile is multi-stage (`python:3.13-slim`, deps in a venv in the build stage). It runs as non-root uid 10001 with `libgomp1` for XGBoost. The healthcheck uses Python's stdlib (no curl). The model is baked into the image when present. **It runs one worker per container**: Prometheus metrics, rate limits and drift windows are kept per process, so scale by adding containers. `--proxy-headers` is on, so behind a load balancer set `FORWARDED_ALLOW_IPS`; rate limiting then sees real client IPs.
+- **5.3** `compose.yaml` runs the API, Prometheus v3.4.0 and Grafana 12.0.0, with pinned versions and named volumes for the audit log and data. Prometheus and Grafana are bound to localhost only. The Grafana password comes from `GRAFANA_ADMIN_PASSWORD`. Kafka, Zookeeper, Postgres, nginx and the hard-coded passwords are gone. `docker compose config` validates.
+- **5.4** The alert rules were rewritten against real metrics: API down, model not loaded, 5xx rate > 5%, p95 > 500 ms, rate limiting, flag rate > 2% (10× the training base rate), feature drift and score drift. **New test** (`tests/unit/test_monitoring_config.py`): every metric referenced by an alert or dashboard query must be exported by the running app. Run against the original rules, it flags 3 of their 4 metrics.
+- **5.5** Grafana has a provisioned datasource and a "Fraud Detection API" dashboard (15 panels: overview stats, traffic, latency percentiles, flag rate, per-feature PSI with a 0.2 threshold line, the top 10 drifting features, in-flight requests and 429s). It is set as the Grafana home dashboard.
+- **5.7** Drift monitoring (`src/monitoring/drift.py`): training stores 10-quantile reference bins for every feature (train split) and for scores (validation split) in the model metadata. The API keeps the last `DRIFT_WINDOW_SIZE` (1000) requests and exports `fraud_feature_psi{feature}`, `fraud_score_psi` and `fraud_drift_window_samples` once `DRIFT_MIN_SAMPLES` (200) is reached. A summary is in `/metrics/health-metrics`. Models without a reference, such as v1.0, run with drift monitoring off. v2.0 was retrained to add its reference; its metrics are identical (training is deterministic).
+  - Note: 90% of validation scores are below 2e-5, so **score PSI mostly tracks legitimate traffic**. Shifts in the fraud tail are covered by the flag-rate alert.
+- **Tests: 107 passed, 96% coverage.** Ruff and mypy are clean.
+- ⚠️ **Not verified yet:** the Docker image build and the running compose stack. The Docker daemon (Docker Desktop) was not running.
 
 ## Phase 6 — Documentation clean-up
 

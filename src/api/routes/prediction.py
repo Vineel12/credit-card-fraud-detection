@@ -49,6 +49,20 @@ def _prediction_response(
     )
 
 
+def _observe_drift(
+    request: Request, detector: FraudDetector, payloads: List[Dict[str, Any]], result: Dict[str, Any]
+) -> None:
+    """Feed scored requests to the drift monitor (runs after the response is sent)."""
+    monitor = getattr(request.app.state, "drift_monitor", None)
+    if monitor is None:
+        return
+    try:
+        features = detector.raw_feature_values(pd.DataFrame(payloads))
+        monitor.observe(features, result["probabilities"])
+    except Exception:
+        logger.exception("Drift monitor update failed")
+
+
 def _audit_record(
     request: Request, prediction: PredictionResponse, transaction: Dict[str, Any], event: str
 ) -> Dict[str, Any]:
@@ -86,6 +100,7 @@ def predict_fraud(
     duration = time.perf_counter() - start
     response = _prediction_response(str(uuid.uuid4()), result, 0, duration * 1000)
     record_predictions("single", result["predictions"], duration)
+    background_tasks.add_task(_observe_drift, request, detector, [payload], result)
     background_tasks.add_task(audit.write, _audit_record(request, response, payload, "prediction"))
     return response
 
@@ -119,6 +134,7 @@ def predict_fraud_batch(
         for i in range(len(payloads))
     ]
     record_predictions("batch", result["predictions"], duration)
+    background_tasks.add_task(_observe_drift, request, detector, payloads, result)
     background_tasks.add_task(
         audit.write_many,
         [
@@ -164,6 +180,7 @@ def explain_prediction(
     duration = time.perf_counter() - start
     prediction = _prediction_response(str(uuid.uuid4()), result, 0, duration * 1000)
     record_predictions("explain", result["predictions"], duration)
+    background_tasks.add_task(_observe_drift, request, detector, [payload], result)
     background_tasks.add_task(audit.write, _audit_record(request, prediction, payload, "explanation"))
 
     return ExplanationResponse(

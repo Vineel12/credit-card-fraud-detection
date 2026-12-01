@@ -395,3 +395,61 @@ def test_unhandled_exception_returns_request_id(client, monkeypatch):
     response = raw_client.get("/health/live", headers={"X-Request-ID": "trace-500"})
     assert response.status_code == 500
     assert response.json() == {"detail": "Internal server error", "request_id": "trace-500"}
+
+
+# --- Drift monitoring ------------------------------------------------------
+
+
+def _random_transactions(n, seed, shift_v1=0.0):
+    import numpy as np
+
+    from src.utils.config import RAW_FEATURE_COLUMNS
+
+    rng = np.random.default_rng(seed)
+    rows = []
+    for values in rng.normal(size=(n, len(RAW_FEATURE_COLUMNS))):
+        tx = dict(zip(RAW_FEATURE_COLUMNS, values.tolist(), strict=True))
+        tx["Amount"] = abs(tx["Amount"]) * 100
+        tx["V1"] += shift_v1
+        rows.append(tx)
+    return rows
+
+
+def _psi_values(metrics_text):
+    values = {}
+    for line in metrics_text.splitlines():
+        if line.startswith("fraud_feature_psi{"):
+            feature = line.split('feature="')[1].split('"')[0]
+            values[feature] = float(line.split()[-1])
+    return values
+
+
+def test_drift_not_reported_below_min_samples(client, sample_transaction):
+    client.post("/api/v1/predict", json=sample_transaction)
+    text = client.get("/metrics/").text
+    assert "fraud_drift_window_samples 1.0" in text
+    assert _psi_values(text) == {}
+
+
+def test_drift_detects_shifted_feature(client):
+    client.post(
+        "/api/v1/predict/batch", json={"transactions": _random_transactions(300, seed=1, shift_v1=3.0)}
+    )
+    psi_values = _psi_values(client.get("/metrics/").text)
+    assert psi_values["V1"] > 0.2
+    assert psi_values["V3"] < 0.2  # unshifted features stay stable
+
+
+def test_drift_in_health_metrics(client):
+    client.post("/api/v1/predict/batch", json={"transactions": _random_transactions(100, seed=2)})
+    drift = client.get("/metrics/health-metrics").json()["drift"]
+    assert drift["enabled"] is True
+    assert drift["window_samples"] == 100
+    assert drift["reported"] is True
+    assert len(drift["top_feature_psi"]) == 5
+
+
+def test_drift_disabled_for_models_without_reference(client, sample_transaction):
+    client.app.state.drift_monitor = None
+    client.post("/api/v1/predict", json=sample_transaction)
+    assert client.get("/metrics/health-metrics").json()["drift"] == {"enabled": False}

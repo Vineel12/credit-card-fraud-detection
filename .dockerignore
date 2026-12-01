@@ -1,0 +1,12 @@
+# Allow-list: send only what the image needs to the Docker build.
+# (Without this, `COPY . .` would copy the 150 MB dataset, .venv, logs and docs.)
+*
+
+!src/
+!requirements.txt
+# Trained models in the native format (legacy *.joblib models stay out)
+!models/model_*.json
+!models/metadata_*.json
+
+**/__pycache__
+**/*.py[cod]
