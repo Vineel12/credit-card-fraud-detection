@@ -15,27 +15,38 @@
 | **Config** | `src/utils/config.py`, `.env.example` | Hand-written class that reads environment variables. The `.env` file is never actually loaded. |
 | **Scripts** | `train_model_script.py`, `tune_threshold.py`, `stress_test_model.py`, `debug_import.py` | One-off scripts run from the project root |
 | **Saved model** | `models/*_v1.0.joblib`, `metadata_v1.0.json` | Test-set metrics at threshold 0.5: AUC 0.982, precision 0.235, recall 0.857 |
-| **Tests** | `tests/` | 5 tests. **1 is failing** (`test_metrics_endpoint`, it returns 503). |
+| **Tests** | `tests/` | 5 tests. All 5 pass in the new venv, but 1.1 still needs fixing. |
 | **Deployment** | `deployment/docker/*`, `deployment/aws/*`, `prometheus/` | Mostly scaffolding that would not run as written (details in Phase 5) |
 | **Docs** | `README.md`, `docs/*.md`, 5 more top-level `.md` files | About 100 KB of docs. Several describe features that don't exist. |
 | **Leftovers** | `*_output.txt`, `*_results.txt`, `tests_result.txt`, `debug_*`, `.pytest_cache` | Saved console output (UTF-16), not needed |
-| **Environment** | `.venv` (Python 3.13) | **Empty**: only pip is installed. Earlier runs used system Python 3.11, where `shap` crashed while importing `torch`. |
-| **Version control** | none | **The project is not a git repository** |
+| **Environment** | `.venv` (Python 3.13) | Dependencies installed (Phase 0) |
+| **Version control** | git, `main` branch | Created in Phase 0 |
 
 ---
 
 ## Phase 0 — Housekeeping: make it run cleanly (do this first)
 
-- [ ] **0.1 Initialise git** and make a first commit of the project as it is now, so every later change can be reviewed and undone.
-- [ ] **0.2 Fix `.gitignore`.** It ignores `.dockerignore` (wrong), and it doesn't cover `.venv/` or the root `creditcard.csv`. Also add `.pytest_cache/` and `*.txt` outputs.
-- [ ] **0.3 Move `creditcard.csv` to `data/raw/`** and update the three scripts that use the hard-coded `Path("creditcard.csv")`.
-- [ ] **0.4 Delete the leftovers:** `debug_import.py`, `debug_output.txt`, `metrics_output.txt`, `simulation_results.txt`, `tuning_results.txt`, `tests_result.txt`, `test_output.txt`, `.pytest_cache/`, and the empty `logs/fraud_detection.log`.
-- [ ] **0.5 Fix `requirements.txt` for Python 3.13.** The current pins (`numpy==1.25.2`, `pandas==2.1.4`, `scikit-learn==1.3.2`, `shap==0.43.0`) have no 3.13 wheels.
+- [x] **0.1 Initialise git** and make a first commit of the project as it is now, so every later change can be reviewed and undone.
+- [x] **0.2 Fix `.gitignore`.** It ignores `.dockerignore` (wrong), and it doesn't cover `.venv/` or the root `creditcard.csv`. Also add `.pytest_cache/` and `*.txt` outputs.
+- [x] **0.3 Move `creditcard.csv` to `data/raw/`** and update the three scripts that use the hard-coded `Path("creditcard.csv")`.
+- [x] **0.4 Delete the leftovers:** `debug_import.py`, `debug_output.txt`, `metrics_output.txt`, `simulation_results.txt`, `tuning_results.txt`, `tests_result.txt`, `test_output.txt`, `.pytest_cache/`, and the empty `logs/fraud_detection.log`.
+- [x] **0.5 Fix `requirements.txt` for Python 3.13.** The current pins (`numpy==1.25.2`, `pandas==2.1.4`, `scikit-learn==1.3.2`, `shap==0.43.0`) have no 3.13 wheels.
   - Split it into `requirements.txt` (runtime) and `requirements-dev.txt` (pytest, ruff, mypy, httpx).
   - Remove the unused `boto3`, `psycopg2-binary`, `redis`, `aiofiles` and `python-multipart`, and add them back only when a feature needs them.
   - Better still, move to a `pyproject.toml`.
-- [ ] **0.6 Install into the `.venv`** and confirm that `import shap` works. The old error came from a broken global `torch`; the venv isolates the project from it.
-- [ ] **0.7 Run the tests and the training script** to get a baseline.
+- [x] **0.6 Install into the `.venv`** and confirm that `import shap` works. The old error came from a broken global `torch`; the venv isolates the project from it.
+- [x] **0.7 Run the tests and the training script** to get a baseline.
+
+### Phase 0 results (done 2026-12-01)
+
+- Git repo created on `main`. Commit `4fd589c` is the untouched baseline, so anything deleted can be restored from it.
+- `.gitignore` rewritten. `.gitattributes` added so `.sh` files and the Dockerfile keep LF line endings.
+- The dataset is now at `data/raw/creditcard.csv`, and the scripts read it via `config.data_dir`.
+- `requirements.txt` (runtime) and `requirements-dev.txt` (+pytest, httpx) use minimum versions. `requirements.lock.txt` holds the exact versions verified on Python 3.13.12 (numpy 2.5.5, pandas 3.1.2, scikit-learn 1.9.1, xgboost 3.4.1, shap 0.54.1, fastapi 0.165.0, pydantic 2.14.4).
+- `shap` imports cleanly in the `.venv`, so the old `torch` DLL error is gone.
+- **Tests: 5 passed.** `test_metrics_endpoint` now passes only because the real model in `models/` loads at startup. The override bug in 1.1 is still there, so the fix is still needed.
+- **Baseline retrain** (`MODEL_VERSION=v1.0-rerun`, 5.6 s), measured on the test set at threshold 0.5: AUC 0.976, precision 0.280, recall 0.857, F1 0.422. **`best_iteration` = 10** and probabilities only range from 0.12 to 0.84, which confirms 2.3.
+- The old `v1.0` artifacts were pickled with xgboost 2.0 and sklearn 1.3, and the new versions warn when loading them. Retrain them as part of Phase 2 instead of relying on them.
 
 ## Phase 1 — Critical bugs (things that are broken right now)
 

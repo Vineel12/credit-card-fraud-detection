@@ -15,9 +15,9 @@ def find_optimal_threshold():
     config = Config()
     
     # Load data
-    data_path = Path("creditcard.csv")
+    data_path = config.data_dir / "raw" / "creditcard.csv"
     if not data_path.exists():
-        logger.error("creditcard.csv not found!")
+        logger.error(f"Dataset not found at {data_path}")
         return
     
     logger.info("Loading data...")

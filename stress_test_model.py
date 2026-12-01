@@ -15,9 +15,9 @@ def simulate_new_traffic():
     config = Config()
     
     # Load original data source to generate realistic "new" data
-    data_path = Path("creditcard.csv")
+    data_path = config.data_dir / "raw" / "creditcard.csv"
     if not data_path.exists():
-        logger.error("creditcard.csv not found!")
+        logger.error(f"Dataset not found at {data_path}")
         return
     
     df = pd.read_csv(data_path)
