@@ -1,0 +1,129 @@
+# Fraud Detection V2 — Review & Step-by-Step Improvement Plan
+
+> Created 2026-12-01 after reading every file in the project (except the `.venv` and the 150 MB `creditcard.csv`).
+> Work through the phases **in order**. Tick a box `[x]` when an item is done.
+> The existing `README.md` was left as it is. It gets rewritten in Phase 6.
+
+---
+
+## 1. What the project is today
+
+| Area | Files | State |
+|------|-------|-------|
+| **Model** | `src/models/fraud_detector.py` | XGBoost with a StandardScaler, plus a SHAP TreeExplainer. Trained on the Kaggle credit-card dataset (284,807 rows, 30 features). |
+| **API** | `src/api/main.py`, `routes/*.py`, `middleware/*.py` | FastAPI with `/api/v1/predict`, `/predict/batch`, `/explain`, `/health/*` and `/metrics/*` |
+| **Config** | `src/utils/config.py`, `.env.example` | Hand-written class that reads environment variables. The `.env` file is never actually loaded. |
+| **Scripts** | `train_model_script.py`, `tune_threshold.py`, `stress_test_model.py`, `debug_import.py` | One-off scripts run from the project root |
+| **Saved model** | `models/*_v1.0.joblib`, `metadata_v1.0.json` | Test-set metrics at threshold 0.5: AUC 0.982, precision 0.235, recall 0.857 |
+| **Tests** | `tests/` | 5 tests. **1 is failing** (`test_metrics_endpoint`, it returns 503). |
+| **Deployment** | `deployment/docker/*`, `deployment/aws/*`, `prometheus/` | Mostly scaffolding that would not run as written (details in Phase 5) |
+| **Docs** | `README.md`, `docs/*.md`, 5 more top-level `.md` files | About 100 KB of docs. Several describe features that don't exist. |
+| **Leftovers** | `*_output.txt`, `*_results.txt`, `tests_result.txt`, `debug_*`, `.pytest_cache` | Saved console output (UTF-16), not needed |
+| **Environment** | `.venv` (Python 3.13) | **Empty**: only pip is installed. Earlier runs used system Python 3.11, where `shap` crashed while importing `torch`. |
+| **Version control** | none | **The project is not a git repository** |
+
+---
+
+## Phase 0 — Housekeeping: make it run cleanly (do this first)
+
+- [ ] **0.1 Initialise git** and make a first commit of the project as it is now, so every later change can be reviewed and undone.
+- [ ] **0.2 Fix `.gitignore`.** It ignores `.dockerignore` (wrong), and it doesn't cover `.venv/` or the root `creditcard.csv`. Also add `.pytest_cache/` and `*.txt` outputs.
+- [ ] **0.3 Move `creditcard.csv` to `data/raw/`** and update the three scripts that use the hard-coded `Path("creditcard.csv")`.
+- [ ] **0.4 Delete the leftovers:** `debug_import.py`, `debug_output.txt`, `metrics_output.txt`, `simulation_results.txt`, `tuning_results.txt`, `tests_result.txt`, `test_output.txt`, `.pytest_cache/`, and the empty `logs/fraud_detection.log`.
+- [ ] **0.5 Fix `requirements.txt` for Python 3.13.** The current pins (`numpy==1.25.2`, `pandas==2.1.4`, `scikit-learn==1.3.2`, `shap==0.43.0`) have no 3.13 wheels.
+  - Split it into `requirements.txt` (runtime) and `requirements-dev.txt` (pytest, ruff, mypy, httpx).
+  - Remove the unused `boto3`, `psycopg2-binary`, `redis`, `aiofiles` and `python-multipart`, and add them back only when a feature needs them.
+  - Better still, move to a `pyproject.toml`.
+- [ ] **0.6 Install into the `.venv`** and confirm that `import shap` works. The old error came from a broken global `torch`; the venv isolates the project from it.
+- [ ] **0.7 Run the tests and the training script** to get a baseline.
+
+## Phase 1 — Critical bugs (things that are broken right now)
+
+- [ ] **1.1 Failing test: the dependency override never applies.** `tests/conftest.py:431` overrides `src.api.main.get_fraud_detector`, but the routes depend on `src.api.dependencies.get_fraud_detector`, which is a different function, so the override has no effect and the endpoint returns 503. Fix: override the function in `dependencies`, and delete the duplicate wrappers in `src/api/main.py:111-120`.
+- [ ] **1.2 Authentication can never turn on.** `main.py:91` adds `SecurityMiddleware` without passing `api_key` or `enable_auth`, so `ENABLE_AUTH=true` does nothing. A second problem: raising `HTTPException` inside a `BaseHTTPMiddleware` (`security.py:58,63`) produces a 500, not a 401. Fix: return a `JSONResponse(401)` instead, or better, use a FastAPI `Security` dependency (`APIKeyHeader`).
+- [ ] **1.3 `/metrics/health-metrics` crashes.** `metrics.py:109-110` reads private prometheus fields (`prediction_counter._value`) on a *labelled* metric, which raises `AttributeError`. Fix: keep plain counters, or iterate `collect()`.
+- [ ] **1.4 Health checks block the server.** `psutil.cpu_percent(interval=1)` inside `async def` (`health.py:47`, `metrics.py:85`) freezes the whole event loop for 1 second on every call. Use `interval=None` or a sync `def`.
+- [ ] **1.5 Secrets get saved into model metadata.** `save_model` writes `config.to_dict()` (`fraud_detector.py:189`), so `models/metadata_v1.0.json` now contains `api_key`, `db_password`, the database URL and absolute local paths. Save only the model-relevant settings, then retrain or edit the file to remove them.
+- [ ] **1.6 Internal errors are returned to clients.** The global handler (`main.py:105`) and every route (`prediction.py:153,219,290`) send `str(e)` back in the response. Log the details and return a generic message with the request ID.
+- [ ] **1.7 Docker image won't start.** `Dockerfile` CMD runs `main:app`; it should be `src.api.main:app`. Its 4 workers each load the model and SHAP; start with 1–2.
+- [ ] **1.8 The threshold is set in three places, with three values.** The code defaults to 0.80 (`config.py:75`), `.env.example` says 0.5, and the saved metadata says 0.5. Keep one source of truth, stored **with the model** (see 2.5).
+
+## Phase 2 — ML pipeline correctness and model quality
+
+- [ ] **2.1 Data leakage: the test set picks the model.** `train()` uses the test set as the early-stopping `eval_set` (`fraud_detector.py:92`), and `tune_threshold.py` chooses the threshold on that same test set. The reported metrics are therefore optimistic. Fix: split into **train / validation / test** (e.g. 60/20/20, stratified). Use validation for early stopping and the threshold; touch test only once, for the final report.
+- [ ] **2.2 Scaler leakage and side effects.** `prepare_features` fits the scaler on the *full* dataset before the split. It also silently fits a new scaler at prediction time if none is loaded, and overwrites `feature_names` on every call. XGBoost doesn't need scaling at all, so the simplest fix is to drop the scaler. Otherwise, fit it on train only and wrap everything in an sklearn `Pipeline`.
+- [ ] **2.3 Look into the odd probability range.** The tuning output shows **0 predictions at ≥0.85**, and the simulation shows normal transactions sitting at about 0.20 and fraud at about 0.80. Probabilities this narrow and saturated suggest early stopping cut the model off after very few trees, combined with `scale_pos_weight≈578`. Check `best_iteration`, try `eval_metric="aucpr"`, give early stopping more patience, and compare with/without `scale_pos_weight`.
+- [ ] **2.4 Use metrics that suit imbalanced data.** Accuracy (99.5%) means nothing at 0.17% fraud. Report **PR-AUC (average precision)**, recall at a fixed precision, the confusion matrix, and a cost-based metric (cost of a missed fraud vs. a false alarm).
+- [ ] **2.5 Save the threshold with the model.** Pick it on validation, either by maximum F1 or by business cost, and store it in the metadata. The API should then use the model's own threshold.
+- [ ] **2.6 Fix or drop the `Time` feature.** It means "seconds since the first transaction in the dataset", which has no meaning for a live transaction. Either drop it or turn it into `hour_of_day`. Also add `log(Amount)`.
+- [ ] **2.7 Compare against baselines.** Try logistic regression, random forest, LightGBM and CatBoost with stratified K-fold cross-validation, and log the results in a table.
+- [ ] **2.8 Tune hyperparameters** with Optuna on the validation PR-AUC.
+- [ ] **2.9 Calibrate probabilities** (isotonic or Platt), so that "fraud_probability = 0.7" really means about 70%.
+- [ ] **2.10 Save the model safely.** Use XGBoost's own `save_model("model.json")` instead of pickle (loading a pickle can run arbitrary code). Rebuild the SHAP explainer at load time instead of pickling it.
+- [ ] **2.11 Add a single training CLI** (`python -m src.train --data ... --version v1.1`) that replaces `train_model_script.py` and `tune_threshold.py`, writes versioned artifacts and a metrics report, and can be repeated with the same result (fixed seeds).
+- [ ] **2.12 Optional: experiment tracking** with MLflow, to log parameters, metrics and artifacts for each run.
+
+## Phase 3 — API and code quality
+
+- [ ] **3.1 Move to Pydantic v2.** Replace `@validator` with `@field_validator` and `.dict()` with `.model_dump()`, fix the `model_version` protected-namespace warning, and remove the redundant `Amount` validator (`ge=0` already covers it).
+- [ ] **3.2 Rewrite config with `pydantic-settings`.** That gives typed settings, actually loads `.env`, validates values, and puts secrets in `SecretStr`. Remove the global `config = Config()` that creates folders as soon as the module is imported (`config.py:135`). Remove unused settings (Kafka, DB, encryption) until they are needed.
+- [ ] **3.3 Clean up dependency injection.** Store the detector on `app.state` in the lifespan function and drop the module-level globals.
+- [ ] **3.4 Make predictions non-blocking.** `detector.predict` and SHAP are CPU-bound code inside `async def`. Run them with `run_in_threadpool` or make those routes plain `def`.
+- [ ] **3.5 Record prediction metrics.** `record_prediction` and `update_fraud_rate` exist but are never called, so `fraud_predictions_total` is always empty. Call them from the routes. Label requests by route template, not raw path, so the number of label values stays small.
+- [ ] **3.6 Write a real audit log.** `log_prediction` builds an entry and then discards it. Write it as JSON lines, or to SQLite/Postgres, with request ID, model version, score and decision.
+- [ ] **3.7 Tighten CORS and TrustedHost.** Both are `"*"`, and CORS combines `"*"` with `allow_credentials=True`. Read the allowed values from config.
+- [ ] **3.8 Add rate limiting** (e.g. `slowapi`). The docs promise it, but it doesn't exist.
+- [ ] **3.9 Use structured JSON logging** with the request ID on every line. Configure logging once; at the moment `setup_logging` and `basicConfig` in the scripts conflict.
+- [ ] **3.10 Read the version in one place.** `"1.0.0"` is hard-coded in `main.py`, `health.py` and `src/__init__.py`.
+
+## Phase 4 — Tests, tooling and CI
+
+- [ ] **4.1 Unit tests:** train on a small synthetic dataset, predict, explain, save/load round-trip, threshold behaviour.
+- [ ] **4.2 API tests:** `/predict`, `/predict/batch` (including empty and >1000 items), `/explain`, 422 validation errors, auth on and off, every `/health/*` route.
+- [ ] **4.3 Test fixtures** that use a tiny trained model, so tests don't need the 150 MB CSV.
+- [ ] **4.4 Coverage** with `pytest-cov`; aim for 80% or more.
+- [ ] **4.5 Linting and formatting:** `ruff` (lint and format), `mypy`, and `pre-commit` hooks.
+- [ ] **4.6 CI:** a GitHub Actions workflow that runs lint, type checks, tests and a Docker build on every push.
+- [ ] **4.7 A task runner** (`Makefile`, `justfile` or `tasks.py`) for `install`, `train`, `test`, `serve` and `docker`.
+
+## Phase 5 — Deployment and monitoring
+
+- [ ] **5.1 Add a `.dockerignore`.** Without it, `COPY . .` copies the 150 MB CSV, `.venv` and the docs into the image.
+- [ ] **5.2 Rebuild the Dockerfile.** Use a multi-stage build on `python:3.13-slim` (matching the dev environment), install runtime requirements only, run as a non-root user (already done), and point the healthcheck at `/health/` (the trailing slash avoids a redirect).
+- [ ] **5.3 Make docker-compose work.** It references files that don't exist: `Dockerfile.fraud-api`, `nginx.conf`, `prometheus.yml`, `grafana/*`, `init-scripts/`. It also hard-codes passwords, sets `DATABASE_URL` and `ENABLE_HTTPS`, which the app ignores, and uses Kafka/Zookeeper, which the app doesn't use. Fix: a slim compose (API + Prometheus + Grafana), then add other services only when they're actually used.
+- [ ] **5.4 Fix the Prometheus alert rules.** `fraud_detection_rules.yml` refers to metrics the app never exports (`fraud_predictions_fraud_total`, `fraud_api_response_latency_seconds_bucket`, `fraud_api_errors_total`).
+- [ ] **5.5 Add a Grafana dashboard JSON** covering request rate, latency p95, fraud rate and error rate.
+- [ ] **5.6 Fix the AWS scripts.** `setup-infrastructure.sh` creates subnets with no route table, so there's no internet access. Its security group opens port 8000 to `0.0.0.0/0`, the listener is HTTP only, and no ECS service is ever created. Better options: Terraform or AWS CDK, or a simpler target such as Render, Fly.io or Railway for a demo.
+- [ ] **5.7 Monitor drift.** `drift_threshold` is configured but unused. Add a PSI or KS check on incoming features and scores against the training distribution, exported as a metric.
+
+## Phase 6 — Documentation clean-up
+
+- [ ] **6.1 Rewrite `README.md` honestly.** It currently claims: "Tests passing", "100% pass rate", encryption, auto-scaling, a `/train` endpoint, rate limiting, `test_system.py`, `tests/integration/`, `notebooks/` and Kubernetes manifests. None of these exist.
+- [ ] **6.2 Merge the overlapping docs.** `COMPLETE_BEGINNERS_GUIDE.md`, `DEPLOYMENT_CHECKLIST.md`, `FINAL_SYSTEM_VALIDATION.md`, `FRAUD_DETECTION_PPT_OUTLINE.md` and `PRESENTATION_FULL_CONTENT.md` overlap. Keep `README.md` and `docs/` (API, configuration, deployment, model card), and move the presentation material to `docs/presentation/`.
+- [ ] **6.3 Fix `docs/API.md`** so it matches the actual endpoints and response formats (OpenAPI at `/docs` is the source of truth).
+- [ ] **6.4 Add a model card** (`docs/MODEL_CARD.md`) covering data, metrics, threshold, limitations and intended use.
+- [ ] **6.5 Recreate the EDA script.** `docs/eda/*.png` exist, but the script that generated them is missing. Add `notebooks/eda.ipynb` or `scripts/eda.py`.
+
+## Phase 7 — Optional new features (after Phases 0–6)
+
+- [ ] **7.1 Streamlit (or React) dashboard:** score a transaction, show SHAP waterfall charts, live fraud-rate charts.
+- [ ] **7.2 Database:** store predictions and analyst feedback (confirmed fraud / false alarm) for retraining.
+- [ ] **7.3 Retraining pipeline:** a scheduled job, or a protected `/admin/retrain` endpoint, that trains a new version, compares it to the current model, and promotes it only if it is better.
+- [ ] **7.4 Model registry and hot reload:** load a model version without restarting; A/B or shadow testing between versions.
+- [ ] **7.5 Streaming:** a Kafka/Redpanda consumer that scores transactions from a topic and publishes alerts (the settings for this already exist in config).
+- [ ] **7.6 More realistic features:** with a dataset that has customer and merchant IDs (e.g. IEEE-CIS), add velocity and aggregate features. The PCA features here limit how much feature engineering is possible.
+
+---
+
+## Suggested order of work
+
+| Step | Phases | Outcome |
+|------|--------|---------|
+| 1 | 0 | Clean repo, working venv, baseline numbers |
+| 2 | 1 | All known bugs fixed, all tests green |
+| 3 | 2.1 – 2.6, 2.10, 2.11 | Trustworthy model and metrics |
+| 4 | 3 + 4 | Clean, tested API with CI |
+| 5 | 2.7 – 2.9, 2.12 | Better model |
+| 6 | 5 | Runnable Docker/compose stack with monitoring |
+| 7 | 6 | Honest, consolidated docs |
+| 8 | 7 | New features |

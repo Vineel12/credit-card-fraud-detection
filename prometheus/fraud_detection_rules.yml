@@ -1,0 +1,29 @@
+groups:
+- name: fraud_detection_alerts
+  rules:
+  - alert: HighFraudRate
+    annotations:
+      description: Fraud rate is {{ $value | humanizePercentage }} over the last 5
+        minutes
+      summary: High fraud detection rate
+    expr: rate(fraud_predictions_fraud_total[5m]) / rate(fraud_predictions_total[5m])
+      > 0.1
+    for: 2m
+    labels:
+      severity: warning
+  - alert: APIHighLatency
+    annotations:
+      description: 95th percentile latency is {{ $value }}s
+      summary: High API response latency
+    expr: histogram_quantile(0.95, fraud_api_response_latency_seconds_bucket) > 1.0
+    for: 5m
+    labels:
+      severity: warning
+  - alert: APIErrorRate
+    annotations:
+      description: Error rate is {{ $value }} errors per second
+      summary: High API error rate
+    expr: rate(fraud_api_errors_total[5m]) > 0.1
+    for: 2m
+    labels:
+      severity: critical

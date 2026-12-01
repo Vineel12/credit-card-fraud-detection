@@ -1,0 +1,69 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Jupyter
+.ipynb_checkpoints
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Logs and console output
+logs/
+*.log
+
+# Data (large; download separately - see README)
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+*.csv
+
+# Model artifacts (regenerate with the training script)
+models/*.joblib
+models/*.pkl
+models/*.json
+*.model
+
+# Monitoring
+prometheus/data/
+
+# Certificates / secrets
+certs/
+*.pem
+*.key
+*.crt
+
+# AWS
+.aws/
+
+# OS
+.DS_Store
+Thumbs.db
