@@ -5,10 +5,11 @@ import logging
 import time
 from src.models.fraud_detector import FraudDetector
 from src.utils.config import Config
+from src.utils.logging import setup_logging
 from pathlib import Path
 
 # Setup logging
-logging.basicConfig(level=logging.INFO, format='%(message)s')
+setup_logging("WARNING", fmt="text")
 logger = logging.getLogger(__name__)
 
 def simulate_new_traffic():

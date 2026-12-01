@@ -21,6 +21,7 @@ import pandas as pd
 from .models.features import DEFAULT_FEATURES, LEGACY_FEATURES
 from .models.fraud_detector import FraudDetector
 from .utils.config import Config
+from .utils.logging import setup_logging
 
 
 FEATURE_SETS = {"default": DEFAULT_FEATURES, "legacy": LEGACY_FEATURES}
@@ -76,11 +77,12 @@ def format_report(version: str, data_path: Path, metrics: Dict[str, Any], second
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    setup_logging("INFO", fmt="text")
     logger = logging.getLogger("train")
 
     config = Config()
     args = parse_args(config)
+    config.ensure_dirs()
     config.model_version = args.version
     config.random_state = args.seed
     random.seed(args.seed)

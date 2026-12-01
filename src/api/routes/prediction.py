@@ -1,334 +1,169 @@
-"""Prediction endpoints for fraud detection."""
+"""Prediction endpoints for fraud detection.
 
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
-from pydantic import BaseModel, Field, validator
-from typing import List, Dict, Any, Optional
-import pandas as pd
-import numpy as np
+Routes are plain ``def`` functions on purpose: model inference is CPU-bound,
+so FastAPI runs them in its thread pool instead of blocking the event loop.
+"""
+
+import logging
 import time
 import uuid
-import logging
+from typing import Any, Dict, List
 
-from ..dependencies import get_fraud_detector, get_config
+import pandas as pd
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+
 from ...models.fraud_detector import FraudDetector
-from ...utils.config import Config
-
+from ..audit import AuditLogger
+from ..dependencies import (
+    batch_rate_limit,
+    get_audit_logger,
+    get_trained_detector,
+    predict_rate_limit,
+)
+from ..schemas import (
+    BatchPredictionResponse,
+    BatchTransactionData,
+    ExplanationResponse,
+    PredictionResponse,
+    TransactionData,
+)
+from .metrics import record_predictions
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-class TransactionData(BaseModel):
-    """Transaction data model for fraud prediction."""
-    Time: float = Field(..., description="Time elapsed between this transaction and first transaction in dataset")
-    V1: float = Field(..., description="PCA component 1")
-    V2: float = Field(..., description="PCA component 2") 
-    V3: float = Field(..., description="PCA component 3")
-    V4: float = Field(..., description="PCA component 4")
-    V5: float = Field(..., description="PCA component 5")
-    V6: float = Field(..., description="PCA component 6")
-    V7: float = Field(..., description="PCA component 7")
-    V8: float = Field(..., description="PCA component 8")
-    V9: float = Field(..., description="PCA component 9")
-    V10: float = Field(..., description="PCA component 10")
-    V11: float = Field(..., description="PCA component 11")
-    V12: float = Field(..., description="PCA component 12")
-    V13: float = Field(..., description="PCA component 13")
-    V14: float = Field(..., description="PCA component 14")
-    V15: float = Field(..., description="PCA component 15")
-    V16: float = Field(..., description="PCA component 16")
-    V17: float = Field(..., description="PCA component 17")
-    V18: float = Field(..., description="PCA component 18")
-    V19: float = Field(..., description="PCA component 19")
-    V20: float = Field(..., description="PCA component 20")
-    V21: float = Field(..., description="PCA component 21")
-    V22: float = Field(..., description="PCA component 22")
-    V23: float = Field(..., description="PCA component 23")
-    V24: float = Field(..., description="PCA component 24")
-    V25: float = Field(..., description="PCA component 25")
-    V26: float = Field(..., description="PCA component 26")
-    V27: float = Field(..., description="PCA component 27")
-    V28: float = Field(..., description="PCA component 28")
-    Amount: float = Field(..., ge=0, description="Transaction amount")
-    
-    @validator('Amount')
-    def validate_amount(cls, v):
-        if v < 0:
-            raise ValueError('Amount must be non-negative')
-        return v
+def _prediction_response(prediction_id: str, result: Dict[str, Any], i: int,
+                         processing_time_ms: float) -> PredictionResponse:
+    probability = float(result["probabilities"][i])
+    return PredictionResponse(
+        prediction_id=prediction_id,
+        is_fraud=bool(result["predictions"][i]),
+        fraud_probability=probability,
+        confidence_score=max(probability, 1 - probability),
+        model_version=result["model_version"],
+        processing_time_ms=processing_time_ms,
+        timestamp=time.time(),
+        threshold_used=float(result["threshold"]),
+    )
 
 
-class BatchTransactionData(BaseModel):
-    """Batch transaction data for multiple predictions."""
-    transactions: List[TransactionData] = Field(..., description="List of transactions to predict")
-    
-    @validator('transactions')
-    def validate_transactions(cls, v):
-        if len(v) == 0:
-            raise ValueError('At least one transaction is required')
-        if len(v) > 1000:  # Reasonable batch limit
-            raise ValueError('Maximum 1000 transactions per batch')
-        return v
+def _audit_record(request: Request, prediction: PredictionResponse, transaction: Dict[str, Any],
+                  event: str) -> Dict[str, Any]:
+    return {
+        "event": event,
+        "request_id": getattr(request.state, "request_id", None),
+        "prediction_id": prediction.prediction_id,
+        "model_version": prediction.model_version,
+        "threshold": prediction.threshold_used,
+        "fraud_probability": prediction.fraud_probability,
+        "is_fraud": prediction.is_fraud,
+        "transaction": transaction,
+    }
 
 
-class PredictionResponse(BaseModel):
-    """Response model for fraud prediction."""
-    prediction_id: str
-    is_fraud: bool
-    fraud_probability: float
-    confidence_score: float
-    model_version: str
-    processing_time_ms: float
-    timestamp: float
-    threshold_used: float
-
-
-class BatchPredictionResponse(BaseModel):
-    """Response model for batch fraud predictions."""
-    prediction_id: str
-    predictions: List[PredictionResponse]
-    total_transactions: int
-    fraud_count: int
-    processing_time_ms: float
-    timestamp: float
-
-
-class ExplanationResponse(BaseModel):
-    """Response model for prediction explanation."""
-    prediction_id: str
-    prediction: PredictionResponse
-    explanation: Dict[str, Any]
-    top_features: List[Dict[str, Any]]
-
-
-@router.post("/predict", response_model=PredictionResponse)
-async def predict_fraud(
+@router.post("/predict", response_model=PredictionResponse,
+             dependencies=[Depends(predict_rate_limit)])
+def predict_fraud(
     transaction: TransactionData,
+    request: Request,
     background_tasks: BackgroundTasks,
-    detector: FraudDetector = Depends(get_fraud_detector),
-    config: Config = Depends(get_config)
+    detector: FraudDetector = Depends(get_trained_detector),
+    audit: AuditLogger = Depends(get_audit_logger),
 ) -> PredictionResponse:
-    """Predict fraud for a single transaction."""
-    if not detector.is_trained:
-        raise HTTPException(status_code=503, detail="Model is not trained")
-    
-    start_time = time.time()
-    prediction_id = str(uuid.uuid4())
-    
+    """Score a single transaction."""
+    start = time.perf_counter()
+    payload = transaction.model_dump()
     try:
-        # Convert to DataFrame
-        df = pd.DataFrame([transaction.dict()])
-        
-        # Get prediction
-        result = detector.predict(df)
-        
-        # Calculate processing time
-        processing_time = (time.time() - start_time) * 1000
-        
-        # Create response
-        response = PredictionResponse(
-            prediction_id=prediction_id,
-            is_fraud=bool(result['predictions'][0]),
-            fraud_probability=float(result['probabilities'][0]),
-            confidence_score=max(result['probabilities'][0], 1 - result['probabilities'][0]),
-            model_version=result['model_version'],
-            processing_time_ms=processing_time,
-            timestamp=time.time(),
-            threshold_used=result['threshold']
-        )
-        
-        # Log prediction (background task)
-        background_tasks.add_task(
-            log_prediction,
-            prediction_id,
-            transaction.dict(),
-            response.dict(),
-            config
-        )
-        
-        return response
-        
-    except Exception as e:
-        logger.error(f"Prediction error: {e}", exc_info=True)
+        result = detector.predict(pd.DataFrame([payload]))
+    except Exception:
+        logger.exception("Prediction failed")
         raise HTTPException(status_code=500, detail="Prediction failed. See server logs for details.")
 
+    duration = time.perf_counter() - start
+    response = _prediction_response(str(uuid.uuid4()), result, 0, duration * 1000)
+    record_predictions("single", result["predictions"], duration)
+    background_tasks.add_task(audit.write, _audit_record(request, response, payload, "prediction"))
+    return response
 
-@router.post("/predict/batch", response_model=BatchPredictionResponse)
-async def predict_fraud_batch(
-    batch_data: BatchTransactionData,
+
+@router.post("/predict/batch", response_model=BatchPredictionResponse,
+             dependencies=[Depends(batch_rate_limit)])
+def predict_fraud_batch(
+    batch: BatchTransactionData,
+    request: Request,
     background_tasks: BackgroundTasks,
-    detector: FraudDetector = Depends(get_fraud_detector),
-    config: Config = Depends(get_config)
+    detector: FraudDetector = Depends(get_trained_detector),
+    audit: AuditLogger = Depends(get_audit_logger),
 ) -> BatchPredictionResponse:
-    """Predict fraud for multiple transactions."""
-    if not detector.is_trained:
-        raise HTTPException(status_code=503, detail="Model is not trained")
-    
-    start_time = time.time()
-    prediction_id = str(uuid.uuid4())
-    
+    """Score up to 1000 transactions in one call."""
+    start = time.perf_counter()
+    payloads = [t.model_dump() for t in batch.transactions]
     try:
-        # Convert to DataFrame
-        transactions_dict = [t.dict() for t in batch_data.transactions]
-        df = pd.DataFrame(transactions_dict)
-        
-        # Get predictions
-        result = detector.predict(df)
-        
-        # Create individual prediction responses
-        predictions = []
-        for i in range(len(batch_data.transactions)):
-            pred_response = PredictionResponse(
-                prediction_id=f"{prediction_id}_{i}",
-                is_fraud=bool(result['predictions'][i]),
-                fraud_probability=float(result['probabilities'][i]),
-                confidence_score=max(result['probabilities'][i], 1 - result['probabilities'][i]),
-                model_version=result['model_version'],
-                processing_time_ms=0,  # Will be set for batch
-                timestamp=time.time(),
-                threshold_used=result['threshold']
-            )
-            predictions.append(pred_response)
-        
-        # Calculate processing time
-        processing_time = (time.time() - start_time) * 1000
-        
-        # Create batch response
-        response = BatchPredictionResponse(
-            prediction_id=prediction_id,
-            predictions=predictions,
-            total_transactions=len(batch_data.transactions),
-            fraud_count=sum(result['predictions']),
-            processing_time_ms=processing_time,
-            timestamp=time.time()
-        )
-        
-        # Log batch prediction (background task)
-        background_tasks.add_task(
-            log_batch_prediction,
-            prediction_id,
-            transactions_dict,
-            response.dict(),
-            config
-        )
-        
-        return response
-        
-    except Exception as e:
-        logger.error(f"Batch prediction error: {e}", exc_info=True)
+        result = detector.predict(pd.DataFrame(payloads))
+    except Exception:
+        logger.exception("Batch prediction failed")
         raise HTTPException(status_code=500, detail="Batch prediction failed. See server logs for details.")
 
+    duration = time.perf_counter() - start
+    batch_id = str(uuid.uuid4())
+    predictions: List[PredictionResponse] = [
+        # per-item time is not measured separately; the batch total is reported below
+        _prediction_response(f"{batch_id}_{i}", result, i, processing_time_ms=0.0)
+        for i in range(len(payloads))
+    ]
+    record_predictions("batch", result["predictions"], duration)
+    background_tasks.add_task(audit.write_many, [
+        _audit_record(request, p, payload, "batch_prediction") for p, payload in zip(predictions, payloads)
+    ])
+    return BatchPredictionResponse(
+        prediction_id=batch_id,
+        predictions=predictions,
+        total_transactions=len(payloads),
+        fraud_count=int(sum(result["predictions"])),
+        processing_time_ms=duration * 1000,
+        timestamp=time.time(),
+    )
 
-@router.post("/explain", response_model=ExplanationResponse)
-async def explain_prediction(
+
+@router.post("/explain", response_model=ExplanationResponse,
+             dependencies=[Depends(predict_rate_limit)])
+def explain_prediction(
     transaction: TransactionData,
-    num_features: int = 5,
-    detector: FraudDetector = Depends(get_fraud_detector),
-    config: Config = Depends(get_config)
+    request: Request,
+    background_tasks: BackgroundTasks,
+    num_features: int = Query(5, ge=1, le=50, description="How many top features to return"),
+    detector: FraudDetector = Depends(get_trained_detector),
+    audit: AuditLogger = Depends(get_audit_logger),
 ) -> ExplanationResponse:
-    """Get prediction explanation using SHAP."""
-    if not detector.is_trained:
-        raise HTTPException(status_code=503, detail="Model is not trained")
-    
+    """Score a transaction and explain the score with SHAP values."""
     if detector.explainer is None:
         raise HTTPException(status_code=503, detail="SHAP explainer not available")
-    
-    start_time = time.time()
-    prediction_id = str(uuid.uuid4())
-    
-    try:
-        # Convert to DataFrame
-        df = pd.DataFrame([transaction.dict()])
-        
-        # Get prediction
-        prediction_result = detector.predict(df)
-        
-        # Get explanation
-        explanation_result = detector.explain_prediction(df, num_features)
-        
-        # Calculate processing time
-        processing_time = (time.time() - start_time) * 1000
-        
-        # Create prediction response
-        prediction_response = PredictionResponse(
-            prediction_id=prediction_id,
-            is_fraud=bool(prediction_result['predictions'][0]),
-            fraud_probability=float(prediction_result['probabilities'][0]),
-            confidence_score=max(prediction_result['probabilities'][0], 1 - prediction_result['probabilities'][0]),
-            model_version=prediction_result['model_version'],
-            processing_time_ms=processing_time,
-            timestamp=time.time(),
-            threshold_used=prediction_result['threshold']
-        )
-        
-        # Format explanation
-        explanation = explanation_result[0]
-        top_features = [
-            {**item, "importance": abs(item["shap_value"])}
-            for item in explanation['top_features']
-        ]
 
-        response = ExplanationResponse(
-            prediction_id=prediction_id,
-            prediction=prediction_response,
-            explanation={
-                "expected_value": explanation['expected_value'],
-                "feature_names": detector.feature_names,
-                "shap_values": explanation['shap_values']
-            },
-            top_features=top_features
-        )
-        
-        return response
-        
-    except Exception as e:
-        logger.error(f"Explanation error: {e}", exc_info=True)
+    start = time.perf_counter()
+    payload = transaction.model_dump()
+    df = pd.DataFrame([payload])
+    try:
+        result = detector.predict(df)
+        explanation = detector.explain_prediction(df, num_features)[0]
+    except Exception:
+        logger.exception("Explanation failed")
         raise HTTPException(status_code=500, detail="Explanation failed. See server logs for details.")
 
+    duration = time.perf_counter() - start
+    prediction = _prediction_response(str(uuid.uuid4()), result, 0, duration * 1000)
+    record_predictions("explain", result["predictions"], duration)
+    background_tasks.add_task(audit.write, _audit_record(request, prediction, payload, "explanation"))
 
-async def log_prediction(
-    prediction_id: str,
-    transaction_data: Dict[str, Any],
-    prediction_result: Dict[str, Any],
-    config: Config
-) -> None:
-    """Log prediction for audit purposes."""
-    try:
-        log_entry = {
-            "prediction_id": prediction_id,
-            "transaction": transaction_data,
-            "prediction": prediction_result,
-            "timestamp": time.time()
-        }
-        
-        # Here you would typically save to database or audit log
-        logger.info(f"Prediction logged: {prediction_id}")
-        
-    except Exception as e:
-        logger.error(f"Failed to log prediction: {e}")
-
-
-async def log_batch_prediction(
-    prediction_id: str,
-    transactions_data: List[Dict[str, Any]],
-    prediction_result: Dict[str, Any],
-    config: Config
-) -> None:
-    """Log batch prediction for audit purposes."""
-    try:
-        log_entry = {
-            "batch_prediction_id": prediction_id,
-            "transaction_count": len(transactions_data),
-            "prediction_summary": {
-                "total": prediction_result['total_transactions'],
-                "fraud_count": prediction_result['fraud_count'],
-                "processing_time_ms": prediction_result['processing_time_ms']
-            },
-            "timestamp": time.time()
-        }
-        
-        # Here you would typically save to database or audit log
-        logger.info(f"Batch prediction logged: {prediction_id}")
-        
-    except Exception as e:
-        logger.error(f"Failed to log batch prediction: {e}")
+    return ExplanationResponse(
+        prediction_id=prediction.prediction_id,
+        prediction=prediction,
+        explanation={
+            "expected_value": explanation["expected_value"],
+            "feature_names": detector.feature_names,
+            "shap_values": explanation["shap_values"],
+        },
+        top_features=[
+            {**item, "importance": abs(item["shap_value"])} for item in explanation["top_features"]
+        ],
+    )

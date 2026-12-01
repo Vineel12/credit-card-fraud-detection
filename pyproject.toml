@@ -1,0 +1,56 @@
+[project]
+name = "fraud-detection"
+version = "2.0.0"
+description = "ML-powered credit-card fraud detection API (XGBoost + SHAP + FastAPI)"
+requires-python = ">=3.11"
+# Dependencies are listed in requirements.txt / requirements-dev.txt;
+# exact verified versions are in requirements.lock.txt.
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
+filterwarnings = [
+    # xgboost warns when loading models pickled by older versions (legacy v1.0 test)
+    "ignore:.*older version of XGBoost.*:UserWarning",
+    "ignore::sklearn.exceptions.InconsistentVersionWarning",
+]
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+fail_under = 80
+exclude_also = [
+    "if __name__ == .__main__.:",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]
+ignore = [
+    "S104",   # binding to 0.0.0.0 is intended inside containers
+    "B008",   # FastAPI's Depends() in argument defaults is the documented pattern
+    "S301",   # joblib/pickle is only used to load the legacy v1.0 model from our own models dir
+    "UP006", "UP035",  # keep typing.List/Dict style used across the codebase
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S311"]  # asserts, test secrets and random data in tests
+"scripts/**" = ["S311", "E401", "E702"]
+"stress_test_model.py" = ["S311"]
+
+[tool.mypy]
+python_version = "3.13"
+files = ["src"]
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
+plugins = ["pydantic.mypy"]

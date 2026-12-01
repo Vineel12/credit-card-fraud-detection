@@ -19,9 +19,9 @@ def test_fraud_detector_initialization(test_config):
     assert detector.threshold == DEFAULT_FRAUD_THRESHOLD
 
 
-def test_prepare_features_uses_default_features(mock_fraud_detector):
-    data = {col: np.random.rand(5) for col in mock_fraud_detector.config.feature_columns}
-    X = mock_fraud_detector.prepare_features(pd.DataFrame(data))
+def test_prepare_features_uses_default_features(untrained_detector):
+    data = {col: np.random.rand(5) for col in untrained_detector.config.feature_columns}
+    X = untrained_detector.prepare_features(pd.DataFrame(data))
     assert X.shape == (5, len(DEFAULT_FEATURES))
     assert "Time" not in DEFAULT_FEATURES
 

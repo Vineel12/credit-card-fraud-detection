@@ -1,75 +1,110 @@
-"""Dependencies for FastAPI application."""
+"""FastAPI dependencies. Shared objects live on ``app.state`` (set in the lifespan)."""
 
 import hmac
 import logging
-from typing import Optional
+import time
+from collections import deque
+from typing import Deque, Dict, Optional
 
-from fastapi import Depends, HTTPException, Security
+from fastapi import Depends, HTTPException, Request, Response, Security
 from fastapi.security import APIKeyHeader
 
 from ..models.fraud_detector import FraudDetector
 from ..utils.config import Config
-
+from .audit import AuditLogger
 
 logger = logging.getLogger(__name__)
 
-# Global instances
-_fraud_detector: Optional[FraudDetector] = None
-_config: Optional[Config] = None
-
-# Header used for API-key authentication. auto_error=False so we can return
-# our own 401 message (and skip the check entirely when auth is disabled).
+# auto_error=False so we can return our own 401 (and skip the check when auth is off)
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
-def get_fraud_detector() -> FraudDetector:
-    """Dependency to get fraud detector instance."""
-    if _fraud_detector is None:
+def get_config(request: Request) -> Config:
+    return request.app.state.config
+
+
+def get_fraud_detector(request: Request) -> FraudDetector:
+    detector: Optional[FraudDetector] = getattr(request.app.state, "detector", None)
+    if detector is None:
         raise HTTPException(status_code=503, detail="Fraud detector not initialized")
-    return _fraud_detector
+    return detector
 
 
-def get_config() -> Config:
-    """Dependency to get configuration."""
-    if _config is None:
-        raise HTTPException(status_code=503, detail="Configuration not initialized")
-    return _config
+def get_trained_detector(detector: FraudDetector = Depends(get_fraud_detector)) -> FraudDetector:
+    if not detector.is_trained:
+        raise HTTPException(status_code=503, detail="Model is not loaded")
+    return detector
 
 
-def set_fraud_detector(detector: FraudDetector) -> None:
-    """Set the global fraud detector instance."""
-    global _fraud_detector
-    _fraud_detector = detector
-
-
-def set_config(config: Config) -> None:
-    """Set the global configuration instance."""
-    global _config
-    _config = config
+def get_audit_logger(request: Request) -> AuditLogger:
+    return request.app.state.audit_logger
 
 
 def require_api_key(
     api_key: Optional[str] = Security(api_key_header),
     config: Config = Depends(get_config),
 ) -> None:
-    """Reject the request with 401 unless auth is disabled or the key matches.
-
-    Uses a constant-time comparison to avoid timing attacks.
-    """
+    """Reject with 401 unless auth is disabled or the key matches (constant-time compare)."""
     if not config.enable_auth:
         return
 
     if not api_key:
-        raise HTTPException(
-            status_code=401,
-            detail="API key required",
-            headers={"WWW-Authenticate": "APIKey"},
-        )
+        raise HTTPException(status_code=401, detail="API key required",
+                            headers={"WWW-Authenticate": "APIKey"})
 
-    if not hmac.compare_digest(api_key.encode("utf-8"), config.api_key.encode("utf-8")):
+    expected = config.api_key.get_secret_value().encode("utf-8")
+    if not hmac.compare_digest(api_key.encode("utf-8"), expected):
         logger.warning("Rejected request with invalid API key")
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid API key",
-            headers={"WWW-Authenticate": "APIKey"},
-        )
+        raise HTTPException(status_code=401, detail="Invalid API key",
+                            headers={"WWW-Authenticate": "APIKey"})
+
+
+class RateLimiter:
+    """Sliding one-minute window per client, kept in memory on ``app.state``.
+
+    Clients are identified by API key when one is sent, otherwise by IP.
+    Each worker process keeps its own counts, so the effective limit is
+    ``limit x workers``; use a shared store (e.g. Redis) if that matters.
+    """
+
+    WINDOW_SECONDS = 60.0
+
+    def __init__(self, name: str, setting: str):
+        self.name = name          # bucket group, e.g. "predict"
+        self.setting = setting    # Config field holding the per-minute limit
+
+    async def __call__(
+        self,
+        request: Request,
+        response: Response,
+        config: Config = Depends(get_config),
+        api_key: Optional[str] = Security(api_key_header),
+    ) -> None:
+        limit: int = getattr(config, self.setting)
+        if limit <= 0:
+            return
+
+        client = f"key:{api_key}" if api_key else f"ip:{request.client.host if request.client else 'unknown'}"
+        buckets: Dict[str, Deque[float]] = request.app.state.rate_limit_buckets
+        hits = buckets.setdefault(f"{self.name}|{client}", deque())
+
+        now = time.monotonic()
+        while hits and now - hits[0] >= self.WINDOW_SECONDS:
+            hits.popleft()
+
+        if len(hits) >= limit:
+            retry_after = int(self.WINDOW_SECONDS - (now - hits[0])) + 1
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded",
+                headers={"Retry-After": str(retry_after), "X-RateLimit-Limit": str(limit),
+                         "X-RateLimit-Remaining": "0"},
+            )
+
+        hits.append(now)
+        response.headers["X-RateLimit-Limit"] = str(limit)
+        response.headers["X-RateLimit-Remaining"] = str(limit - len(hits))
+
+
+predict_rate_limit = RateLimiter("predict", "rate_limit_per_minute")
+batch_rate_limit = RateLimiter("batch", "rate_limit_batch_per_minute")

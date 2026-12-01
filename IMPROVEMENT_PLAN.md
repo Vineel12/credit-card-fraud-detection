@@ -107,16 +107,31 @@
 
 ## Phase 3 — API and code quality
 
-- [ ] **3.1 Move to Pydantic v2.** Replace `@validator` with `@field_validator` and `.dict()` with `.model_dump()`, fix the `model_version` protected-namespace warning, and remove the redundant `Amount` validator (`ge=0` already covers it).
-- [ ] **3.2 Rewrite config with `pydantic-settings`.** That gives typed settings, actually loads `.env`, validates values, and puts secrets in `SecretStr`. Remove the global `config = Config()` that creates folders as soon as the module is imported (`config.py:135`). Remove unused settings (Kafka, DB, encryption) until they are needed.
-- [ ] **3.3 Clean up dependency injection.** Store the detector on `app.state` in the lifespan function and drop the module-level globals.
-- [ ] **3.4 Make predictions non-blocking.** `detector.predict` and SHAP are CPU-bound code inside `async def`. Run them with `run_in_threadpool` or make those routes plain `def`.
-- [ ] **3.5 Record prediction metrics.** `record_prediction` and `update_fraud_rate` exist but are never called, so `fraud_predictions_total` is always empty. Call them from the routes. Label requests by route template, not raw path, so the number of label values stays small.
-- [ ] **3.6 Write a real audit log.** `log_prediction` builds an entry and then discards it. Write it as JSON lines, or to SQLite/Postgres, with request ID, model version, score and decision.
-- [ ] **3.7 Tighten CORS and TrustedHost.** Both are `"*"`, and CORS combines `"*"` with `allow_credentials=True`. Read the allowed values from config.
-- [ ] **3.8 Add rate limiting** (e.g. `slowapi`). The docs promise it, but it doesn't exist.
-- [ ] **3.9 Use structured JSON logging** with the request ID on every line. Configure logging once; at the moment `setup_logging` and `basicConfig` in the scripts conflict.
-- [ ] **3.10 Read the version in one place.** `"1.0.0"` is hard-coded in `main.py`, `health.py` and `src/__init__.py`.
+- [x] **3.1 Move to Pydantic v2.** Replace `@validator` with `@field_validator` and `.dict()` with `.model_dump()`, fix the `model_version` protected-namespace warning, and remove the redundant `Amount` validator (`ge=0` already covers it).
+- [x] **3.2 Rewrite config with `pydantic-settings`.** That gives typed settings, actually loads `.env`, validates values, and puts secrets in `SecretStr`. Remove the global `config = Config()` that creates folders as soon as the module is imported (`config.py:135`). Remove unused settings (Kafka, DB, encryption) until they are needed.
+- [x] **3.3 Clean up dependency injection.** Store the detector on `app.state` in the lifespan function and drop the module-level globals.
+- [x] **3.4 Make predictions non-blocking.** `detector.predict` and SHAP are CPU-bound code inside `async def`. Run them with `run_in_threadpool` or make those routes plain `def`.
+- [x] **3.5 Record prediction metrics.** `record_prediction` and `update_fraud_rate` exist but are never called, so `fraud_predictions_total` is always empty. Call them from the routes. Label requests by route template, not raw path, so the number of label values stays small.
+- [x] **3.6 Write a real audit log.** `log_prediction` builds an entry and then discards it. Write it as JSON lines, or to SQLite/Postgres, with request ID, model version, score and decision.
+- [x] **3.7 Tighten CORS and TrustedHost.** Both are `"*"`, and CORS combines `"*"` with `allow_credentials=True`. Read the allowed values from config.
+- [x] **3.8 Add rate limiting** (e.g. `slowapi`). The docs promise it, but it doesn't exist.
+- [x] **3.9 Use structured JSON logging** with the request ID on every line. Configure logging once; at the moment `setup_logging` and `basicConfig` in the scripts conflict.
+- [x] **3.10 Read the version in one place.** `"1.0.0"` is hard-coded in `main.py`, `health.py` and `src/__init__.py`.
+
+### Phase 3 results (done 2026-12-01)
+
+- **3.1** Request/response models moved to `src/api/schemas.py` (Pydantic v2). Unknown fields and NaN/inf are rejected. The batch size limit uses `min_length`/`max_length`.
+- **3.2** `Config` is now a `pydantic-settings` class. It reads `.env`, is typed and validated, and keeps `API_KEY` as a `SecretStr`. It no longer runs anything at import time. Unused DB/Kafka/AWS/HTTPS/encryption settings were removed. `.env.example` was rewritten to match.
+- **3.3** Config, detector, audit logger and rate-limit state live on `app.state`. `create_app(config)` makes the app testable, and the module globals are gone.
+- **3.4** The prediction, health and metrics routes are plain `def`, so CPU-bound inference runs in the thread pool.
+- **3.5** `fraud_predictions_total{prediction_type,result}`, the prediction-duration histogram and `fraud_detection_rate` are now recorded. Request metrics are labelled by route template (unknown paths → `unmatched`). There is a new `api_request_duration_seconds` histogram.
+- **3.6** The audit log (`logs/audit.jsonl`, `AUDIT_LOG_*`) writes one JSON line per scored transaction, with request ID, prediction ID, model version, threshold, score, decision and input.
+- **3.7** CORS is off unless `CORS_ORIGINS` is set. Host checking is configurable with `ALLOWED_HOSTS`.
+- **3.8** Rate limiting is built in: a 1-minute sliding window per API key or IP. The defaults are 100/min for predict/explain and 20/min for batch, returning 429 with `Retry-After`. Counts are kept per worker process.
+- **3.9** `src/utils/logging.py` provides JSON (or text) logs with the request ID on every line, via a context variable set by `LoggingMiddleware`. A caller's `X-Request-ID` is reused if it is a safe value.
+- **3.10** The version comes only from `src.__version__` (now 2.0.0).
+- **Found and fixed:** sending NaN made FastAPI's 422 handler crash with a 500, because it echoes the input back. The handler now returns errors without the raw input. `/health/ready` now returns 503 when no model is loaded, so load balancers keep traffic away.
+- Verified with a real `uvicorn` server on model v2.0: ready, predict (rate-limit and request-ID headers), NaN → 422, metrics labelled by route, and the audit line linked by request ID.
 
 ## Phase 4 — Tests, tooling and CI
 

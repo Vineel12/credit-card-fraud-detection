@@ -1,70 +1,54 @@
-"""Logging middleware for request/response logging."""
+"""Request logging middleware: assigns a request ID and logs each request."""
 
+import logging
 import time
 import uuid
-import logging
 from typing import Callable
+
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from ...utils.logging import request_id_var
 
 logger = logging.getLogger(__name__)
 
 
 class LoggingMiddleware(BaseHTTPMiddleware):
-    """Middleware to log all requests and responses."""
-    
+    """Assign a request ID (or reuse a valid incoming X-Request-ID) and log the request."""
+
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        """Process request and log details."""
-        # Generate request ID
-        request_id = str(uuid.uuid4())
+        request_id = self._incoming_request_id(request) or str(uuid.uuid4())
         request.state.request_id = request_id
-        
-        # Log request
-        start_time = time.time()
-        
-        # Get client info
-        client_host = request.client.host if request.client else "unknown"
-        user_agent = request.headers.get("user-agent", "unknown")
-        
-        logger.info(
-            f"Request started - ID: {request_id}, "
-            f"Method: {request.method}, "
-            f"URL: {request.url}, "
-            f"Client: {client_host}, "
-            f"User-Agent: {user_agent}"
-        )
-        
+        token = request_id_var.set(request_id)
+        start_time = time.perf_counter()
+
         try:
-            # Process request
             response = await call_next(request)
-            
-            # Calculate processing time
-            process_time = time.time() - start_time
-            
-            # Log response
-            logger.info(
-                f"Request completed - ID: {request_id}, "
-                f"Status: {response.status_code}, "
-                f"Duration: {process_time:.4f}s"
+        except Exception:
+            logger.exception(
+                "Request failed",
+                extra={"method": request.method, "path": request.url.path,
+                       "duration_ms": round((time.perf_counter() - start_time) * 1000, 2)},
             )
-            
-            # Add headers
-            response.headers["X-Request-ID"] = request_id
-            response.headers["X-Process-Time"] = str(process_time)
-            
-            return response
-            
-        except Exception as e:
-            # Calculate processing time
-            process_time = time.time() - start_time
-            
-            # Log error
-            logger.error(
-                f"Request failed - ID: {request_id}, "
-                f"Error: {str(e)}, "
-                f"Duration: {process_time:.4f}s",
-                exc_info=True
-            )
-            
             raise
+        else:
+            duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            logger.info(
+                "Request completed",
+                extra={"method": request.method, "path": request.url.path,
+                       "status_code": response.status_code, "duration_ms": duration_ms,
+                       "client": request.client.host if request.client else None},
+            )
+            response.headers["X-Request-ID"] = request_id
+            response.headers["X-Process-Time-Ms"] = str(duration_ms)
+            return response
+        finally:
+            request_id_var.reset(token)
+
+    @staticmethod
+    def _incoming_request_id(request: Request) -> str | None:
+        """Accept a caller's X-Request-ID only if it is a short, safe token."""
+        value = request.headers.get("x-request-id", "")
+        if 0 < len(value) <= 64 and all(c.isalnum() or c in "-_" for c in value):
+            return value
+        return None
