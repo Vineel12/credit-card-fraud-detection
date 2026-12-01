@@ -4,7 +4,7 @@ from fastapi import APIRouter, Response, Depends
 from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
 import time
 
-from ..dependencies import get_fraud_detector, get_config
+from ..dependencies import get_fraud_detector, get_config, require_api_key
 from ...models.fraud_detector import FraudDetector
 from ...utils.config import Config
 
@@ -74,15 +74,15 @@ async def get_metrics(
     )
 
 
-@router.get("/health-metrics")
+@router.get("/health-metrics", dependencies=[Depends(require_api_key)])
 async def get_health_metrics(
     detector: FraudDetector = Depends(get_fraud_detector)
 ):
     """Custom health metrics in JSON format."""
     import psutil
     
-    # System metrics
-    cpu_percent = psutil.cpu_percent(interval=1)
+    # System metrics (non-blocking, see health.py)
+    cpu_percent = psutil.cpu_percent(interval=None)
     memory = psutil.virtual_memory()
     
     # Model metrics
@@ -96,6 +96,12 @@ async def get_health_metrics(
     # Training metrics (if available)
     training_metrics = detector.training_metrics if detector.training_metrics else {}
     
+    # Labelled metrics have no single value, so sum their samples instead of
+    # reading private prometheus_client attributes.
+    total_predictions = _sum_samples(prediction_counter, "fraud_predictions_total")
+    prediction_time_sum = _sum_samples(prediction_histogram, "fraud_prediction_duration_seconds_sum")
+    prediction_count = _sum_samples(prediction_histogram, "fraud_prediction_duration_seconds_count")
+
     return {
         "timestamp": time.time(),
         "system": {
@@ -106,10 +112,20 @@ async def get_health_metrics(
         "model": model_metrics,
         "training": training_metrics,
         "api": {
-            "total_predictions": prediction_counter._value.sum(),
-            "avg_prediction_time": prediction_histogram._sum.sum() / max(prediction_histogram._count.sum(), 1)
+            "total_predictions": total_predictions,
+            "avg_prediction_time": prediction_time_sum / max(prediction_count, 1)
         }
     }
+
+
+def _sum_samples(metric, sample_name: str) -> float:
+    """Sum one sample series across all label combinations of a metric."""
+    return sum(
+        sample.value
+        for family in metric.collect()
+        for sample in family.samples
+        if sample.name == sample_name
+    )
 
 
 # Utility functions for updating metrics

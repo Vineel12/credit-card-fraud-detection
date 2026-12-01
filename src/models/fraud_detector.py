@@ -18,6 +18,17 @@ import shap
 from ..utils.config import Config
 
 
+# Used when neither FRAUD_THRESHOLD nor the model metadata provide a threshold.
+DEFAULT_FRAUD_THRESHOLD = 0.5
+
+# Config fields that describe how the model was trained. Only these are
+# written to the metadata file - never secrets, hosts or local paths.
+TRAINING_CONFIG_FIELDS = (
+    "model_name", "model_version", "feature_columns", "target_column",
+    "test_size", "random_state",
+)
+
+
 class FraudDetector:
     """Advanced fraud detection model with XGBoost and SHAP explainability."""
     
@@ -36,6 +47,14 @@ class FraudDetector:
         self.is_trained = False
         self.model_version = config.model_version
         self.training_metrics = {}
+
+        # Decision threshold. FRAUD_THRESHOLD (if set) always wins; otherwise
+        # the value saved with the model is used once it is loaded.
+        self.threshold = (
+            config.fraud_threshold
+            if config.fraud_threshold is not None
+            else DEFAULT_FRAUD_THRESHOLD
+        )
         
     def prepare_features(self, df: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray]:
         """Prepare features for training or prediction."""
@@ -114,12 +133,12 @@ class FraudDetector:
         
         # Get predictions
         fraud_probabilities = self.model.predict_proba(X)[:, 1]
-        fraud_predictions = (fraud_probabilities >= self.config.fraud_threshold).astype(int)
+        fraud_predictions = (fraud_probabilities >= self.threshold).astype(int)
         
         results = {
             'predictions': fraud_predictions.tolist(),
             'probabilities': fraud_probabilities.tolist(),
-            'threshold': self.config.fraud_threshold,
+            'threshold': self.threshold,
             'model_version': self.model_version
         }
         
@@ -181,12 +200,15 @@ class FraudDetector:
         if self.explainer is not None:
             joblib.dump(self.explainer, model_dir / f"explainer_{self.model_version}.joblib")
         
-        # Save metadata
+        # Save metadata (no secrets: only training-relevant settings)
         metadata = {
             'model_version': self.model_version,
             'feature_names': self.feature_names,
+            'fraud_threshold': self.threshold,
             'training_metrics': self.training_metrics,
-            'config': self.config.to_dict()
+            'training_config': {
+                field: getattr(self.config, field) for field in TRAINING_CONFIG_FIELDS
+            },
         }
         
         with open(model_dir / f"metadata_{self.model_version}.json", 'w') as f:
@@ -209,9 +231,18 @@ class FraudDetector:
             
             explainer_path = model_dir / f"explainer_{self.model_version}.joblib"
             if explainer_path.exists():
-                self.explainer = joblib.load(explainer_path)
+                try:
+                    self.explainer = joblib.load(explainer_path)
+                except Exception as e:
+                    # Pickled explainers break across shap versions. A
+                    # TreeExplainer can be rebuilt from the model alone.
+                    self.logger.warning(
+                        f"Could not unpickle SHAP explainer ({e!r}); rebuilding it from the model"
+                    )
+                    self._setup_explainer(None)
             
             # Load metadata
+            metadata: Dict[str, Any] = {}
             metadata_path = model_dir / f"metadata_{self.model_version}.json"
             if metadata_path.exists():
                 with open(metadata_path, 'r') as f:
@@ -219,6 +250,7 @@ class FraudDetector:
                     metadata = json.load(f)
                     self.feature_names = metadata.get('feature_names', [])
                     self.training_metrics = metadata.get('training_metrics', {})
+            self._resolve_threshold(metadata)
             
             self.is_trained = True
             self.logger.info(f"Model loaded from {model_dir}")
@@ -227,6 +259,26 @@ class FraudDetector:
             self.logger.error(f"Model files not found: {e}")
             raise
     
+    def _resolve_threshold(self, metadata: Dict[str, Any]) -> None:
+        """Pick the decision threshold after loading a model.
+
+        Priority: FRAUD_THRESHOLD env var > threshold saved with the model >
+        legacy metadata (old files stored it under 'config') > default.
+        """
+        if self.config.fraud_threshold is not None:
+            self.threshold = self.config.fraud_threshold
+            source = "FRAUD_THRESHOLD override"
+        elif metadata.get('fraud_threshold') is not None:
+            self.threshold = float(metadata['fraud_threshold'])
+            source = "model metadata"
+        elif metadata.get('config', {}).get('fraud_threshold') is not None:
+            self.threshold = float(metadata['config']['fraud_threshold'])
+            source = "legacy model metadata"
+        else:
+            self.threshold = DEFAULT_FRAUD_THRESHOLD
+            source = "default"
+        self.logger.info(f"Using fraud threshold {self.threshold} ({source})")
+
     def _evaluate_model(self, X_test: np.ndarray, y_test: np.ndarray) -> Dict[str, float]:
         """Evaluate model performance."""
         # Get predictions
@@ -244,14 +296,19 @@ class FraudDetector:
         
         return metrics
     
-    def _setup_explainer(self, X_train: np.ndarray) -> None:
-        """Setup SHAP explainer for model interpretability."""
+    def _setup_explainer(self, X_train: Optional[np.ndarray]) -> None:
+        """Setup SHAP explainer for model interpretability.
+
+        With X_train=None the explainer uses the tree's own path statistics
+        (no background data needed), which is how it is rebuilt after loading.
+        """
         try:
-            # Use a sample for faster explainer initialization
-            sample_size = min(100, len(X_train))
-            X_sample = X_train[:sample_size]
-            
-            self.explainer = shap.TreeExplainer(self.model, X_sample)
+            if X_train is None:
+                self.explainer = shap.TreeExplainer(self.model)
+            else:
+                # Use a sample for faster explainer initialization
+                sample_size = min(100, len(X_train))
+                self.explainer = shap.TreeExplainer(self.model, X_train[:sample_size])
             self.logger.info("SHAP explainer initialized successfully")
             
         except Exception as e:
@@ -265,5 +322,6 @@ class FraudDetector:
             'is_trained': self.is_trained,
             'feature_count': len(self.feature_names) if self.feature_names else 0,
             'training_metrics': self.training_metrics,
-            'has_explainer': self.explainer is not None
+            'has_explainer': self.explainer is not None,
+            'threshold': self.threshold
         }

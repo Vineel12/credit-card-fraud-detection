@@ -50,14 +50,27 @@
 
 ## Phase 1 — Critical bugs (things that are broken right now)
 
-- [ ] **1.1 Failing test: the dependency override never applies.** `tests/conftest.py:431` overrides `src.api.main.get_fraud_detector`, but the routes depend on `src.api.dependencies.get_fraud_detector`, which is a different function, so the override has no effect and the endpoint returns 503. Fix: override the function in `dependencies`, and delete the duplicate wrappers in `src/api/main.py:111-120`.
-- [ ] **1.2 Authentication can never turn on.** `main.py:91` adds `SecurityMiddleware` without passing `api_key` or `enable_auth`, so `ENABLE_AUTH=true` does nothing. A second problem: raising `HTTPException` inside a `BaseHTTPMiddleware` (`security.py:58,63`) produces a 500, not a 401. Fix: return a `JSONResponse(401)` instead, or better, use a FastAPI `Security` dependency (`APIKeyHeader`).
-- [ ] **1.3 `/metrics/health-metrics` crashes.** `metrics.py:109-110` reads private prometheus fields (`prediction_counter._value`) on a *labelled* metric, which raises `AttributeError`. Fix: keep plain counters, or iterate `collect()`.
-- [ ] **1.4 Health checks block the server.** `psutil.cpu_percent(interval=1)` inside `async def` (`health.py:47`, `metrics.py:85`) freezes the whole event loop for 1 second on every call. Use `interval=None` or a sync `def`.
-- [ ] **1.5 Secrets get saved into model metadata.** `save_model` writes `config.to_dict()` (`fraud_detector.py:189`), so `models/metadata_v1.0.json` now contains `api_key`, `db_password`, the database URL and absolute local paths. Save only the model-relevant settings, then retrain or edit the file to remove them.
-- [ ] **1.6 Internal errors are returned to clients.** The global handler (`main.py:105`) and every route (`prediction.py:153,219,290`) send `str(e)` back in the response. Log the details and return a generic message with the request ID.
-- [ ] **1.7 Docker image won't start.** `Dockerfile` CMD runs `main:app`; it should be `src.api.main:app`. Its 4 workers each load the model and SHAP; start with 1–2.
-- [ ] **1.8 The threshold is set in three places, with three values.** The code defaults to 0.80 (`config.py:75`), `.env.example` says 0.5, and the saved metadata says 0.5. Keep one source of truth, stored **with the model** (see 2.5).
+- [x] **1.1 Failing test: the dependency override never applies.** `tests/conftest.py:431` overrides `src.api.main.get_fraud_detector`, but the routes depend on `src.api.dependencies.get_fraud_detector`, which is a different function, so the override has no effect and the endpoint returns 503. Fix: override the function in `dependencies`, and delete the duplicate wrappers in `src/api/main.py:111-120`.
+- [x] **1.2 Authentication can never turn on.** `main.py:91` adds `SecurityMiddleware` without passing `api_key` or `enable_auth`, so `ENABLE_AUTH=true` does nothing. A second problem: raising `HTTPException` inside a `BaseHTTPMiddleware` (`security.py:58,63`) produces a 500, not a 401. Fix: return a `JSONResponse(401)` instead, or better, use a FastAPI `Security` dependency (`APIKeyHeader`).
+- [x] **1.3 `/metrics/health-metrics` crashes.** `metrics.py:109-110` reads private prometheus fields (`prediction_counter._value`) on a *labelled* metric, which raises `AttributeError`. Fix: keep plain counters, or iterate `collect()`.
+- [x] **1.4 Health checks block the server.** `psutil.cpu_percent(interval=1)` inside `async def` (`health.py:47`, `metrics.py:85`) freezes the whole event loop for 1 second on every call. Use `interval=None` or a sync `def`.
+- [x] **1.5 Secrets get saved into model metadata.** `save_model` writes `config.to_dict()` (`fraud_detector.py:189`), so `models/metadata_v1.0.json` now contains `api_key`, `db_password`, the database URL and absolute local paths. Save only the model-relevant settings, then retrain or edit the file to remove them.
+- [x] **1.6 Internal errors are returned to clients.** The global handler (`main.py:105`) and every route (`prediction.py:153,219,290`) send `str(e)` back in the response. Log the details and return a generic message with the request ID.
+- [x] **1.7 Docker image won't start.** `Dockerfile` CMD runs `main:app`; it should be `src.api.main:app`. Its 4 workers each load the model and SHAP; start with 1–2.
+- [x] **1.8 The threshold is set in three places, with three values.** The code defaults to 0.80 (`config.py:75`), `.env.example` says 0.5, and the saved metadata says 0.5. Keep one source of truth, stored **with the model** (see 2.5).
+
+### Phase 1 results (done 2026-12-01)
+
+- **1.1** The tests now override the dependencies the routes actually use (`src.api.dependencies.*`), and the duplicate wrappers in `main.py` are gone.
+- **1.2** Auth is now a FastAPI dependency, `require_api_key`, using the `X-API-Key` header and a constant-time compare. It applies to all `/api/v1/*` routes plus `/health/info` and `/metrics/health-metrics`. Probes (`/health/`, `/live`, `/ready`) and the Prometheus scrape (`/metrics/`) stay public. The API refuses to start if `ENABLE_AUTH=true` and `API_KEY` is empty or still the placeholder. `SecurityMiddleware` now only adds headers. Its strict CSP is skipped for the HTML docs pages, because the old CSP blocked Swagger's CDN assets.
+- **1.3** `/metrics/health-metrics` now sums the samples from `collect()` instead of reading private fields.
+- **1.4** Changed to `psutil.cpu_percent(interval=None)`, which doesn't block.
+- **1.5** The metadata now stores only `training_config` (model name/version, features, target, split, seed). The existing `metadata_v1.0*.json` files were cleaned to match.
+- **1.6** The global handler returns `{"detail": "Internal server error", "request_id": ...}`, and the routes return generic 500 messages. Details go to the logs only.
+- **1.7** Dockerfile: `src.api.main:app`, 2 workers, `python:3.13-slim`, healthcheck on `/health/`. *The image has not been built yet; that's Phase 5, which also adds the `.dockerignore` it needs.*
+- **1.8** The threshold is chosen in this order: the `FRAUD_THRESHOLD` env override, then `fraud_threshold` in the model metadata, then the legacy `config.fraud_threshold`, then 0.5. The code default of 0.80 is gone. `metadata_v1.0.json` was given `fraud_threshold: 0.8`, so the API behaves as before. `v1.0-rerun` uses 0.5.
+- **Found and fixed along the way:** the old `v1.0` SHAP explainer pickle can't be loaded by shap 0.54 (it needs `numba`). Because of this, **the API had been starting with no model loaded since the Phase 0 upgrade**. `load_model` now rebuilds a `TreeExplainer` from the model when unpickling fails.
+- **Tests: 30 passed** (up from 5). They train a tiny model on synthetic data, so they don't need the CSV. They cover auth, threshold resolution, metadata contents, error masking, health-metrics and the explainer fallback. A smoke test with the real `v1.0` model also passed: predict, explain, docs and health-metrics all return 200, and startup is refused with a placeholder key.
 
 ## Phase 2 — ML pipeline correctness and model quality
 

@@ -72,7 +72,10 @@ class Config:
         self.enable_encryption = os.getenv("ENABLE_ENCRYPTION", "true").lower() == "true"
         
         # Model Performance Thresholds
-        self.fraud_threshold = float(os.getenv("FRAUD_THRESHOLD", 0.80))
+        # Optional override. When unset (None) the threshold saved with the
+        # model is used - see FraudDetector._resolve_threshold.
+        threshold_env = os.getenv("FRAUD_THRESHOLD")
+        self.fraud_threshold: Optional[float] = float(threshold_env) if threshold_env else None
         self.confidence_threshold = float(os.getenv("CONFIDENCE_THRESHOLD", 0.8))
         self.drift_threshold = float(os.getenv("DRIFT_THRESHOLD", 0.1))
         

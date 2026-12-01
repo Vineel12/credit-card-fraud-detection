@@ -150,7 +150,7 @@ async def predict_fraud(
         
     except Exception as e:
         logger.error(f"Prediction error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Prediction failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Prediction failed. See server logs for details.")
 
 
 @router.post("/predict/batch", response_model=BatchPredictionResponse)
@@ -216,7 +216,7 @@ async def predict_fraud_batch(
         
     except Exception as e:
         logger.error(f"Batch prediction error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Batch prediction failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Batch prediction failed. See server logs for details.")
 
 
 @router.post("/explain", response_model=ExplanationResponse)
@@ -287,7 +287,7 @@ async def explain_prediction(
         
     except Exception as e:
         logger.error(f"Explanation error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Explanation failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Explanation failed. See server logs for details.")
 
 
 async def log_prediction(
