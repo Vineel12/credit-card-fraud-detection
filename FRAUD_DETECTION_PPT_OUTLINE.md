@@ -89,10 +89,10 @@ import pandas as pd
 import numpy as np
 
 # Load and analyze dataset
-df = pd.read_csv('creditcard.csv')
+df = pd.read_csv("creditcard.csv")
 print(f"Dataset Shape: {df.shape}")
 print(f"Fraud Rate: {df['Class'].mean():.6f}")
-print(f"Memory Usage: {df.memory_usage(deep=True).sum()/1024**2:.1f} MB")
+print(f"Memory Usage: {df.memory_usage(deep=True).sum() / 1024**2:.1f} MB")
 
 # Check for missing values
 missing_values = df.isnull().sum()
@@ -138,20 +138,19 @@ import seaborn as sns
 fig, axes = plt.subplots(1, 2, figsize=(15, 5))
 
 # Amount distribution
-fraud_amounts = df[df['Class'] == 1]['Amount']
-legit_amounts = df[df['Class'] == 0]['Amount']
+fraud_amounts = df[df["Class"] == 1]["Amount"]
+legit_amounts = df[df["Class"] == 0]["Amount"]
 
-axes[0].hist([legit_amounts, fraud_amounts], bins=50, 
-             label=['Legitimate', 'Fraud'], alpha=0.7)
-axes[0].set_xlabel('Transaction Amount')
-axes[0].set_ylabel('Frequency')
+axes[0].hist([legit_amounts, fraud_amounts], bins=50, label=["Legitimate", "Fraud"], alpha=0.7)
+axes[0].set_xlabel("Transaction Amount")
+axes[0].set_ylabel("Frequency")
 axes[0].legend()
 
 # Time pattern analysis
-fraud_time = df[df['Class'] == 1]['Time']
-axes[1].hist(fraud_time, bins=50, alpha=0.7, color='red')
-axes[1].set_xlabel('Time (seconds)')
-axes[1].set_ylabel('Fraud Frequency')
+fraud_time = df[df["Class"] == 1]["Time"]
+axes[1].hist(fraud_time, bins=50, alpha=0.7, color="red")
+axes[1].set_xlabel("Time (seconds)")
+axes[1].set_ylabel("Fraud Frequency")
 ```
 
 ### **Output Screenshots**
@@ -195,20 +194,20 @@ from sklearn.metrics import roc_auc_score, precision_score, recall_score
 
 # Model comparison
 models = {
-    'XGBoost': XGBClassifier(scale_pos_weight=577, random_state=42),
-    'Random Forest': RandomForestClassifier(class_weight='balanced', random_state=42),
-    'Logistic Regression': LogisticRegression(class_weight='balanced', random_state=42)
+    "XGBoost": XGBClassifier(scale_pos_weight=577, random_state=42),
+    "Random Forest": RandomForestClassifier(class_weight="balanced", random_state=42),
+    "Logistic Regression": LogisticRegression(class_weight="balanced", random_state=42),
 }
 
 results = {}
 for name, model in models.items():
     model.fit(X_train, y_train)
     y_pred = model.predict_proba(X_test)[:, 1]
-    
+
     results[name] = {
-        'ROC-AUC': roc_auc_score(y_test, y_pred),
-        'Precision': precision_score(y_test, y_pred > 0.5),
-        'Recall': recall_score(y_test, y_pred > 0.5)
+        "ROC-AUC": roc_auc_score(y_test, y_pred),
+        "Precision": precision_score(y_test, y_pred > 0.5),
+        "Recall": recall_score(y_test, y_pred > 0.5),
     }
 ```
 
@@ -253,7 +252,7 @@ best_xgb = XGBClassifier(
     learning_rate=0.1,
     scale_pos_weight=577,  # Handle imbalance
     random_state=42,
-    eval_metric='auc'
+    eval_metric="auc",
 )
 
 # Training
@@ -265,10 +264,10 @@ y_pred = (y_pred_proba >= 0.5).astype(int)
 
 # Performance Metrics
 final_metrics = {
-    'ROC-AUC': roc_auc_score(y_test, y_pred_proba),
-    'Precision': precision_score(y_test, y_pred),
-    'Recall': recall_score(y_test, y_pred),
-    'F1-Score': f1_score(y_test, y_pred)
+    "ROC-AUC": roc_auc_score(y_test, y_pred_proba),
+    "Precision": precision_score(y_test, y_pred),
+    "Recall": recall_score(y_test, y_pred),
+    "F1-Score": f1_score(y_test, y_pred),
 }
 ```
 
@@ -312,6 +311,7 @@ import numpy as np
 
 app = FastAPI(title="Fraud Detection API", version="1.0.0")
 
+
 class TransactionData(BaseModel):
     Time: float
     V1: float
@@ -319,26 +319,33 @@ class TransactionData(BaseModel):
     # ... all 30 features
     Amount: float
 
+
 @app.post("/predict")
 async def predict_fraud(transaction: TransactionData):
     # Convert to numpy array
-    features = np.array([[
-        transaction.Time, transaction.V1, transaction.V2,
-        # ... all features
-        transaction.Amount
-    ]])
-    
+    features = np.array(
+        [
+            [
+                transaction.Time,
+                transaction.V1,
+                transaction.V2,
+                # ... all features
+                transaction.Amount,
+            ]
+        ]
+    )
+
     # Scale features
     features_scaled = scaler.transform(features)
-    
+
     # Predict
     fraud_probability = model.predict_proba(features_scaled)[0][1]
     is_fraud = fraud_probability >= 0.5
-    
+
     return {
         "is_fraud": is_fraud,
         "fraud_probability": fraud_probability,
-        "confidence": abs(fraud_probability - 0.5) * 2
+        "confidence": abs(fraud_probability - 0.5) * 2,
     }
 ```
 
@@ -381,34 +388,34 @@ import shap
 explainer = shap.TreeExplainer(model)
 shap_values = explainer.shap_values(X_test_scaled)
 
+
 # Feature importance for a single prediction
 def explain_prediction(transaction_features):
     shap_vals = explainer.shap_values(transaction_features.reshape(1, -1))
-    
+
     feature_importance = []
-    for i, (feature, value, importance) in enumerate(
-        zip(feature_names, transaction_features, shap_vals[0])
-    ):
-        feature_importance.append({
-            'feature': feature,
-            'value': value,
-            'importance': importance,
-            'impact': 'increases' if importance > 0 else 'decreases'
-        })
-    
-    return sorted(feature_importance, 
-                 key=lambda x: abs(x['importance']), 
-                 reverse=True)
+    for i, (feature, value, importance) in enumerate(zip(feature_names, transaction_features, shap_vals[0])):
+        feature_importance.append(
+            {
+                "feature": feature,
+                "value": value,
+                "importance": importance,
+                "impact": "increases" if importance > 0 else "decreases",
+            }
+        )
+
+    return sorted(feature_importance, key=lambda x: abs(x["importance"]), reverse=True)
+
 
 # API endpoint for explanations
 @app.post("/explain")
 async def explain_fraud_prediction(transaction: TransactionData):
     features = prepare_features(transaction)
     explanation = explain_prediction(features)
-    
+
     return {
         "prediction": predict_fraud(transaction),
-        "explanation": explanation[:5]  # Top 5 features
+        "explanation": explanation[:5],  # Top 5 features
     }
 ```
 
@@ -449,14 +456,14 @@ async def explain_fraud_prediction(transaction: TransactionData):
 from prometheus_client import Counter, Histogram, generate_latest
 
 # Define metrics
-prediction_counter = Counter('fraud_predictions_total', 
-                           'Total fraud predictions made')
-prediction_latency = Histogram('fraud_prediction_duration_seconds',
-                              'Time spent on fraud predictions')
+prediction_counter = Counter("fraud_predictions_total", "Total fraud predictions made")
+prediction_latency = Histogram("fraud_prediction_duration_seconds", "Time spent on fraud predictions")
+
 
 @app.get("/metrics")
 async def get_metrics():
     return Response(generate_latest(), media_type="text/plain")
+
 
 @app.get("/health")
 async def health_check():
@@ -467,8 +474,9 @@ async def health_check():
         "memory_usage": get_memory_usage(),
         "cpu_usage": get_cpu_usage(),
         "predictions_today": get_prediction_count_today(),
-        "fraud_detection_rate": get_fraud_rate_today()
+        "fraud_detection_rate": get_fraud_rate_today(),
     }
+
 
 # Business metrics
 @app.get("/business-metrics")
@@ -478,7 +486,7 @@ async def business_metrics():
         "total_transactions_today": total_transactions,
         "average_response_time": avg_response_time,
         "false_positive_rate": false_positive_rate,
-        "model_accuracy": current_accuracy
+        "model_accuracy": current_accuracy,
     }
 ```
 
@@ -579,20 +587,18 @@ CMD ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
 # Business Impact Calculations
 business_metrics = {
     # Cost Savings
-    'manual_review_cost_per_transaction': 5.00,
-    'ai_processing_cost_per_transaction': 0.01,
-    'daily_transactions': 1000000,
-    'daily_cost_savings': (5.00 - 0.01) * 1000000,  # $4.99M
-    
+    "manual_review_cost_per_transaction": 5.00,
+    "ai_processing_cost_per_transaction": 0.01,
+    "daily_transactions": 1000000,
+    "daily_cost_savings": (5.00 - 0.01) * 1000000,  # $4.99M
     # Performance Improvements
-    'fraud_detection_rate_improvement': 0.35,  # 60% → 95%
-    'response_time_improvement': 0.9999,  # Hours → milliseconds
-    'false_positive_reduction': 0.99,
-    
+    "fraud_detection_rate_improvement": 0.35,  # 60% → 95%
+    "response_time_improvement": 0.9999,  # Hours → milliseconds
+    "false_positive_reduction": 0.99,
     # Risk Reduction
-    'fraud_losses_prevented_daily': 850000,  # $850K
-    'customer_satisfaction_improvement': 0.25,
-    'regulatory_compliance_score': 0.98
+    "fraud_losses_prevented_daily": 850000,  # $850K
+    "customer_satisfaction_improvement": 0.25,
+    "regulatory_compliance_score": 0.98,
 }
 ```
 
@@ -638,24 +644,25 @@ business_metrics = {
 # Future Kafka Integration
 from kafka import KafkaConsumer, KafkaProducer
 
+
 class RealTimeStreamProcessor:
     def __init__(self):
-        self.consumer = KafkaConsumer('transactions')
-        self.producer = KafkaProducer('fraud-alerts')
-        
+        self.consumer = KafkaConsumer("transactions")
+        self.producer = KafkaProducer("fraud-alerts")
+
     async def process_stream(self):
         for message in self.consumer:
             transaction = json.loads(message.value)
             prediction = await self.predict_fraud(transaction)
-            
-            if prediction['is_fraud']:
+
+            if prediction["is_fraud"]:
                 alert = {
-                    'transaction_id': transaction['id'],
-                    'fraud_probability': prediction['probability'],
-                    'timestamp': datetime.now().isoformat(),
-                    'action_required': True
+                    "transaction_id": transaction["id"],
+                    "fraud_probability": prediction["probability"],
+                    "timestamp": datetime.now().isoformat(),
+                    "action_required": True,
                 }
-                self.producer.send('fraud-alerts', json.dumps(alert))
+                self.producer.send("fraud-alerts", json.dumps(alert))
 ```
 
 ---

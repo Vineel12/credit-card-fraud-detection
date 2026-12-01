@@ -135,13 +135,26 @@
 
 ## Phase 4 — Tests, tooling and CI
 
-- [ ] **4.1 Unit tests:** train on a small synthetic dataset, predict, explain, save/load round-trip, threshold behaviour.
-- [ ] **4.2 API tests:** `/predict`, `/predict/batch` (including empty and >1000 items), `/explain`, 422 validation errors, auth on and off, every `/health/*` route.
-- [ ] **4.3 Test fixtures** that use a tiny trained model, so tests don't need the 150 MB CSV.
-- [ ] **4.4 Coverage** with `pytest-cov`; aim for 80% or more.
-- [ ] **4.5 Linting and formatting:** `ruff` (lint and format), `mypy`, and `pre-commit` hooks.
-- [ ] **4.6 CI:** a GitHub Actions workflow that runs lint, type checks, tests and a Docker build on every push.
-- [ ] **4.7 A task runner** (`Makefile`, `justfile` or `tasks.py`) for `install`, `train`, `test`, `serve` and `docker`.
+- [x] **4.1 Unit tests:** train on a small synthetic dataset, predict, explain, save/load round-trip, threshold behaviour.
+- [x] **4.2 API tests:** `/predict`, `/predict/batch` (including empty and >1000 items), `/explain`, 422 validation errors, auth on and off, every `/health/*` route.
+- [x] **4.3 Test fixtures** that use a tiny trained model, so tests don't need the 150 MB CSV.
+- [x] **4.4 Coverage** with `pytest-cov`; aim for 80% or more.
+- [x] **4.5 Linting and formatting:** `ruff` (lint and format), `mypy`, and `pre-commit` hooks.
+- [x] **4.6 CI:** a GitHub Actions workflow that runs lint, type checks, tests and a Docker build on every push.
+- [x] **4.7 A task runner** (`Makefile`, `justfile` or `tasks.py`) for `install`, `train`, `test`, `serve` and `docker`.
+
+### Phase 4 results (done 2026-12-01)
+
+- **4.1–4.3 Tests: 90 passing, about 7 s, no CSV needed.** The fixtures train one small synthetic model per session and start the **real app** (`create_app(config)`) against it. There are no dependency mocks. The tests cover:
+  - every endpoint: auth on/off, rate limits, CORS, trusted hosts, audit log, metrics labels, request IDs in logs, validation errors (NaN, unknown fields, batch limits) and masked 500s
+  - the model: split, threshold strategies, round-trip, legacy v1.0
+  - the training CLI, config, logging and audit failure handling
+- **4.4** `pytest-cov` reports **96% coverage** (branch coverage on). CI fails below 80%.
+- **4.5** `ruff` (lint and format, settings in `pyproject.toml`) and `mypy` (with the pydantic plugin) are both clean. The whole codebase was formatted once. `.pre-commit-config.yaml` runs ruff, mypy, a >1 MB file blocker (so datasets and models can't be committed) and a private-key check. All hooks passed on every file. *They aren't installed as a git hook yet. `python tasks.py install` does that.*
+- **4.6** `.github/workflows/ci.yml` runs lint, format check, mypy, pytest with coverage (uploaded as an artifact), then a Docker build. *It hasn't run yet: the repo has no GitHub remote.*
+- **4.7** `tasks.py` is a cross-platform task runner (`python tasks.py check | test | lint | format | typecheck | train | serve | docker | install`). I used Python instead of a Makefile so it works on Windows. `check` runs the same steps as CI.
+- `requirements-dev.txt` was extended, `pyproject.toml` added (pytest, coverage, ruff, mypy config), and `requirements.lock.txt` refreshed.
+- Left as is: Starlette's deprecation warning suggests the `httpx2` package instead of `httpx`. I didn't switch, because the name looks like a lookalike of a popular package and should be checked first.
 
 ## Phase 5 — Deployment and monitoring
 

@@ -205,6 +205,7 @@ The system loads configuration in the following priority order:
 from pydantic import BaseSettings
 from typing import List, Optional
 
+
 class Settings(BaseSettings):
     # API Configuration
     api_host: str = "0.0.0.0"
@@ -213,14 +214,14 @@ class Settings(BaseSettings):
     api_version: str = "1.0.0"
     debug: bool = False
     workers: int = 1
-    
+
     # Security
     api_key: Optional[str] = None
     secret_key: Optional[str] = None
     allowed_hosts: List[str] = ["*"]
     cors_origins: List[str] = ["*"]
     rate_limit_per_minute: int = 100
-    
+
     # Model Configuration
     model_path: str = "./models"
     model_name: str = "fraud_model.pkl"
@@ -228,35 +229,36 @@ class Settings(BaseSettings):
     prediction_threshold: float = 0.5
     model_cache_size: int = 100
     retrain_interval_hours: int = 24
-    
+
     # Database
     database_url: Optional[str] = None
     db_pool_size: int = 10
     db_max_overflow: int = 20
     db_echo: bool = False
-    
+
     # Logging
     log_level: str = "INFO"
     log_format: str = "json"
     log_file: Optional[str] = None
     audit_log_enabled: bool = True
-    
+
     # Monitoring
     prometheus_enabled: bool = True
     metrics_port: int = 9090
     health_check_interval: int = 30
     performance_monitoring: bool = True
-    
+
     # AWS
     aws_region: str = "us-east-1"
     aws_access_key_id: Optional[str] = None
     aws_secret_access_key: Optional[str] = None
     s3_bucket_name: Optional[str] = None
     cloudwatch_log_group: Optional[str] = None
-    
+
     class Config:
         env_file = ".env"
         case_sensitive = False
+
 
 # Global settings instance
 settings = Settings()
@@ -438,22 +440,24 @@ The application validates configuration at startup:
 # Example validation in main.py
 from src.utils.config import settings
 
+
 def validate_config():
     """Validate required configuration settings."""
     errors = []
-    
+
     # Required settings
     if not settings.api_key:
         errors.append("API_KEY is required")
-    
+
     if settings.prediction_threshold < 0 or settings.prediction_threshold > 1:
         errors.append("PREDICTION_THRESHOLD must be between 0 and 1")
-    
+
     if settings.workers < 1:
         errors.append("WORKERS must be at least 1")
-    
+
     if errors:
         raise ValueError(f"Configuration errors: {', '.join(errors)}")
+
 
 # Call during application startup
 validate_config()
@@ -473,7 +477,7 @@ async def health_config():
         "model_loaded": os.path.exists(f"{settings.model_path}/{settings.model_name}"),
         "database_connected": await check_database_connection(),
         "prometheus_enabled": settings.prometheus_enabled,
-        "debug_mode": settings.debug
+        "debug_mode": settings.debug,
     }
 ```
 
@@ -530,6 +534,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
 def log_configuration():
     """Log current configuration (excluding secrets)."""
     config_summary = {
@@ -537,7 +542,7 @@ def log_configuration():
         "debug": settings.debug,
         "workers": settings.workers,
         "log_level": settings.log_level,
-        "prometheus_enabled": settings.prometheus_enabled
+        "prometheus_enabled": settings.prometheus_enabled,
     }
     logger.info("Configuration loaded", extra={"config": config_summary})
 ```
@@ -573,6 +578,7 @@ def detect_config_drift():
    ```python
    # Validate configuration
    from src.utils.config import settings
+
    print(settings.dict())
    ```
 
@@ -604,23 +610,17 @@ Test configuration in different environments:
 import pytest
 from src.utils.config import Settings
 
+
 def test_development_config():
     """Test development configuration."""
-    settings = Settings(
-        debug=True,
-        log_level="DEBUG",
-        api_key="test-key"
-    )
+    settings = Settings(debug=True, log_level="DEBUG", api_key="test-key")
     assert settings.debug is True
     assert settings.log_level == "DEBUG"
 
+
 def test_production_config():
     """Test production configuration."""
-    settings = Settings(
-        debug=False,
-        log_level="WARNING",
-        workers=4
-    )
+    settings = Settings(debug=False, log_level="WARNING", workers=4)
     assert settings.debug is False
     assert settings.workers == 4
 ```

@@ -3,7 +3,7 @@
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Tuple
 
 import joblib
 import numpy as np
@@ -16,15 +16,18 @@ from ..utils.config import Config
 from .evaluation import choose_threshold, evaluate, summarize_probabilities
 from .features import DEFAULT_FEATURES, LEGACY_FEATURES, build_features
 
-
 # Used when neither FRAUD_THRESHOLD nor the model metadata provide a threshold.
 DEFAULT_FRAUD_THRESHOLD = 0.5
 
 # Config fields that describe how the model was trained. Only these are
 # written to the metadata file - never secrets, hosts or local paths.
 TRAINING_CONFIG_FIELDS = (
-    "model_name", "model_version", "target_column",
-    "test_size", "val_size", "random_state",
+    "model_name",
+    "model_version",
+    "target_column",
+    "test_size",
+    "val_size",
+    "random_state",
 )
 
 # XGBoost settings. Early stopping watches PR-AUC on the validation split with
@@ -43,7 +46,7 @@ DEFAULT_XGB_PARAMS: Dict[str, Any] = {
     "n_jobs": -1,
 }
 
-PathLike = Union[str, Path]
+PathLike = str | Path
 
 
 class FraudDetector:
@@ -54,10 +57,10 @@ class FraudDetector:
         self.logger = logging.getLogger(__name__)
 
         # Model components
-        self.model: Optional[xgb.XGBClassifier] = None
+        self.model: xgb.XGBClassifier | None = None
         self.scaler = None  # only used by legacy (v1.0) models
         self.explainer = None
-        self.feature_names: Optional[List[str]] = None
+        self.feature_names: List[str] | None = None
 
         # Model metadata
         self.is_trained = False
@@ -67,9 +70,7 @@ class FraudDetector:
         # Decision threshold. FRAUD_THRESHOLD (if set) always wins when a model
         # is loaded; otherwise the value saved with the model is used.
         self.threshold = (
-            config.fraud_threshold
-            if config.fraud_threshold is not None
-            else DEFAULT_FRAUD_THRESHOLD
+            config.fraud_threshold if config.fraud_threshold is not None else DEFAULT_FRAUD_THRESHOLD
         )
 
     # ------------------------------------------------------------------ data
@@ -95,11 +96,15 @@ class FraudDetector:
         target = self.config.target_column
         holdout = self.config.val_size + self.config.test_size
         train_df, rest_df = train_test_split(
-            df, test_size=holdout, stratify=df[target],
+            df,
+            test_size=holdout,
+            stratify=df[target],
             random_state=self.config.random_state,
         )
         val_df, test_df = train_test_split(
-            rest_df, test_size=self.config.test_size / holdout, stratify=rest_df[target],
+            rest_df,
+            test_size=self.config.test_size / holdout,
+            stratify=rest_df[target],
             random_state=self.config.random_state,
         )
         return train_df, val_df, test_df
@@ -109,8 +114,8 @@ class FraudDetector:
     def train(
         self,
         df: pd.DataFrame,
-        feature_names: Optional[List[str]] = None,
-        xgb_params: Optional[Dict[str, Any]] = None,
+        feature_names: List[str] | None = None,
+        xgb_params: Dict[str, Any] | None = None,
         scale_pos_weight: str = "sqrt",
         threshold_strategy: str = "f1",
         cost_fn: float = 100.0,
@@ -135,9 +140,7 @@ class FraudDetector:
         spw = {"none": 1.0, "sqrt": float(np.sqrt(ratio)), "balanced": float(ratio)}[scale_pos_weight]
 
         params = {**DEFAULT_XGB_PARAMS, **(xgb_params or {})}
-        self.model = xgb.XGBClassifier(
-            scale_pos_weight=spw, random_state=self.config.random_state, **params
-        )
+        self.model = xgb.XGBClassifier(scale_pos_weight=spw, random_state=self.config.random_state, **params)
         self.model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
 
         # Threshold from validation only
@@ -176,14 +179,14 @@ class FraudDetector:
             raise ValueError("Model must be trained before making predictions")
 
         X = self.prepare_features(df)
-        fraud_probabilities = self.model.predict_proba(X)[:, 1]
+        fraud_probabilities = self._require_model().predict_proba(X)[:, 1]
         fraud_predictions = (fraud_probabilities >= self.threshold).astype(int)
 
         return {
-            'predictions': fraud_predictions.tolist(),
-            'probabilities': fraud_probabilities.tolist(),
-            'threshold': self.threshold,
-            'model_version': self.model_version,
+            "predictions": fraud_predictions.tolist(),
+            "probabilities": fraud_probabilities.tolist(),
+            "threshold": self.threshold,
+            "model_version": self.model_version,
         }
 
     def explain_prediction(self, df: pd.DataFrame, num_features: int = 5) -> List[Dict[str, Any]]:
@@ -198,18 +201,20 @@ class FraudDetector:
         explanations = []
         for i in range(len(X)):
             order = np.argsort(-np.abs(shap_values[i]))[:num_features]
-            explanations.append({
-                'top_features': [
-                    {
-                        'feature': self.feature_names[j],
-                        'value': float(raw_values[i, j]),
-                        'shap_value': float(shap_values[i, j]),
-                    }
-                    for j in order
-                ],
-                'shap_values': shap_values[i].tolist(),
-                'expected_value': float(np.ravel(self.explainer.expected_value)[0]),
-            })
+            explanations.append(
+                {
+                    "top_features": [
+                        {
+                            "feature": self.feature_names[j],
+                            "value": float(raw_values[i, j]),
+                            "shap_value": float(shap_values[i, j]),
+                        }
+                        for j in order
+                    ],
+                    "shap_values": shap_values[i].tolist(),
+                    "expected_value": float(np.ravel(self.explainer.expected_value)[0]),
+                }
+            )
         return explanations
 
     def get_feature_importance(self) -> List[Tuple[str, float]]:
@@ -217,13 +222,14 @@ class FraudDetector:
         if not self.is_trained:
             raise ValueError("Model must be trained to get feature importance")
 
-        importance = list(zip(self.feature_names, self.model.feature_importances_.tolist()))
+        importances = self._require_model().feature_importances_.tolist()
+        importance = list(zip(self.feature_names or [], importances, strict=True))
         importance.sort(key=lambda x: x[1], reverse=True)
         return importance
 
     # ------------------------------------------------------ saving / loading
 
-    def save_model(self, model_dir: Optional[PathLike] = None) -> None:
+    def save_model(self, model_dir: PathLike | None = None) -> None:
         """Save the model in XGBoost's native JSON format plus metadata.
 
         No pickles: they can execute code when loaded and break across
@@ -235,24 +241,22 @@ class FraudDetector:
         model_dir = Path(model_dir) if model_dir is not None else self.config.models_dir
         model_dir.mkdir(parents=True, exist_ok=True)
 
-        self.model.save_model(model_dir / f"model_{self.model_version}.json")
+        self._require_model().save_model(model_dir / f"model_{self.model_version}.json")
 
         metadata = {
-            'format': 'xgboost-json',
-            'model_version': self.model_version,
-            'feature_names': self.feature_names,
-            'fraud_threshold': self.threshold,
-            'training_metrics': self.training_metrics,
-            'training_config': {
-                field: getattr(self.config, field) for field in TRAINING_CONFIG_FIELDS
-            },
+            "format": "xgboost-json",
+            "model_version": self.model_version,
+            "feature_names": self.feature_names,
+            "fraud_threshold": self.threshold,
+            "training_metrics": self.training_metrics,
+            "training_config": {field: getattr(self.config, field) for field in TRAINING_CONFIG_FIELDS},
         }
-        with open(model_dir / f"metadata_{self.model_version}.json", 'w') as f:
+        with open(model_dir / f"metadata_{self.model_version}.json", "w") as f:
             json.dump(metadata, f, indent=2, default=str)
 
         self.logger.info(f"Model saved to {model_dir}")
 
-    def load_model(self, model_dir: Optional[PathLike] = None) -> None:
+    def load_model(self, model_dir: PathLike | None = None) -> None:
         """Load a model saved by save_model, or a legacy v1.0 joblib model."""
         model_dir = Path(model_dir) if model_dir is not None else self.config.models_dir
         version = self.model_version
@@ -260,7 +264,7 @@ class FraudDetector:
         metadata: Dict[str, Any] = {}
         metadata_path = model_dir / f"metadata_{version}.json"
         if metadata_path.exists():
-            with open(metadata_path, 'r') as f:
+            with open(metadata_path) as f:
                 metadata = json.load(f)
 
         native_path = model_dir / f"model_{version}.json"
@@ -270,7 +274,7 @@ class FraudDetector:
             self.model = xgb.XGBClassifier()
             self.model.load_model(native_path)
             self.scaler = None
-            self.feature_names = metadata.get('feature_names') or DEFAULT_FEATURES
+            self.feature_names = metadata.get("feature_names") or DEFAULT_FEATURES
         elif legacy_path.exists():
             # v1.0 models: pickled XGBoost model + StandardScaler.
             self.logger.warning(
@@ -279,11 +283,11 @@ class FraudDetector:
             )
             self.model = joblib.load(legacy_path)
             self.scaler = joblib.load(model_dir / f"scaler_{version}.joblib")
-            self.feature_names = metadata.get('feature_names') or LEGACY_FEATURES
+            self.feature_names = metadata.get("feature_names") or LEGACY_FEATURES
         else:
             raise FileNotFoundError(f"No model files for version {version!r} in {model_dir}")
 
-        self.training_metrics = metadata.get('training_metrics', {})
+        self.training_metrics = metadata.get("training_metrics", {})
         self._resolve_threshold(metadata)
         self._setup_explainer()
         self.is_trained = True
@@ -300,11 +304,11 @@ class FraudDetector:
         if self.config.fraud_threshold is not None:
             self.threshold = self.config.fraud_threshold
             source = "FRAUD_THRESHOLD override"
-        elif metadata.get('fraud_threshold') is not None:
-            self.threshold = float(metadata['fraud_threshold'])
+        elif metadata.get("fraud_threshold") is not None:
+            self.threshold = float(metadata["fraud_threshold"])
             source = "model metadata"
-        elif metadata.get('config', {}).get('fraud_threshold') is not None:
-            self.threshold = float(metadata['config']['fraud_threshold'])
+        elif metadata.get("config", {}).get("fraud_threshold") is not None:
+            self.threshold = float(metadata["config"]["fraud_threshold"])
             source = "legacy model metadata"
         else:
             self.threshold = DEFAULT_FRAUD_THRESHOLD
@@ -324,13 +328,19 @@ class FraudDetector:
             self.logger.warning(f"Failed to initialize SHAP explainer: {e}")
             self.explainer = None
 
+    def _require_model(self) -> xgb.XGBClassifier:
+        """The loaded model; raises if there is none (also narrows the type for mypy)."""
+        if self.model is None:
+            raise ValueError("No model loaded")
+        return self.model
+
     def get_model_info(self) -> Dict[str, Any]:
         """Get model information and metadata."""
         return {
-            'model_version': self.model_version,
-            'is_trained': self.is_trained,
-            'feature_count': len(self.feature_names) if self.feature_names else 0,
-            'training_metrics': self.training_metrics,
-            'has_explainer': self.explainer is not None,
-            'threshold': self.threshold,
+            "model_version": self.model_version,
+            "is_trained": self.is_trained,
+            "feature_count": len(self.feature_names) if self.feature_names else 0,
+            "training_metrics": self.training_metrics,
+            "has_explainer": self.explainer is not None,
+            "threshold": self.threshold,
         }

@@ -17,7 +17,9 @@ class TransactionData(BaseModel):
     # Reject unknown fields (catches typos) and NaN/inf values.
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    Time: float = Field(..., description="Seconds since the first transaction in the dataset (ignored by v2+ models)")
+    Time: float = Field(
+        ..., description="Seconds since the first transaction in the dataset (ignored by v2+ models)"
+    )
     V1: float = Field(..., description="PCA component 1")
     V2: float = Field(..., description="PCA component 2")
     V3: float = Field(..., description="PCA component 3")
@@ -51,7 +53,9 @@ class TransactionData(BaseModel):
 
 class BatchTransactionData(BaseModel):
     transactions: List[TransactionData] = Field(
-        ..., min_length=1, max_length=MAX_BATCH_SIZE,
+        ...,
+        min_length=1,
+        max_length=MAX_BATCH_SIZE,
         description=f"1 to {MAX_BATCH_SIZE} transactions",
     )
 

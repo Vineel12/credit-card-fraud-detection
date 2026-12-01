@@ -5,7 +5,6 @@ Run with:  uvicorn src.api.main:app   (or: python -m src.api.main)
 
 import logging
 from contextlib import asynccontextmanager
-from typing import Optional
 
 import uvicorn
 from fastapi import Depends, FastAPI, Request
@@ -49,8 +48,9 @@ async def lifespan(app: FastAPI):
     config.ensure_dirs()
     setup_logging(config.log_level, config.log_format, config.logs_dir / "fraud_detection.log")
     validate_security_config(config)
-    logger.info("Starting Fraud Detection API",
-                extra={"version": __version__, "auth_enabled": config.enable_auth})
+    logger.info(
+        "Starting Fraud Detection API", extra={"version": __version__, "auth_enabled": config.enable_auth}
+    )
 
     detector = FraudDetector(config)
     try:
@@ -68,7 +68,7 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down Fraud Detection API")
 
 
-def create_app(config: Optional[Config] = None) -> FastAPI:
+def create_app(config: Config | None = None) -> FastAPI:
     """Build the FastAPI app. Pass a Config in tests; by default it is read from the environment."""
     config = config or Config()
 
@@ -100,8 +100,9 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     # Prediction endpoints require an API key when ENABLE_AUTH=true;
     # health and metrics routes opt in individually.
     app.include_router(health_router, prefix="/health", tags=["Health"])
-    app.include_router(prediction_router, prefix="/api/v1", tags=["Prediction"],
-                       dependencies=[Depends(require_api_key)])
+    app.include_router(
+        prediction_router, prefix="/api/v1", tags=["Prediction"], dependencies=[Depends(require_api_key)]
+    )
     if config.enable_metrics:
         app.include_router(metrics_router, prefix="/metrics", tags=["Metrics"])
 
@@ -112,8 +113,10 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         The default handler includes the offending input, which breaks JSON
         encoding for NaN/inf values (turning a 422 into a 500).
         """
-        errors = [{"loc": list(err.get("loc", ())), "msg": err.get("msg"), "type": err.get("type")}
-                  for err in exc.errors()]
+        errors = [
+            {"loc": list(err.get("loc", ())), "msg": err.get("msg"), "type": err.get("type")}
+            for err in exc.errors()
+        ]
         return JSONResponse(status_code=422, content={"detail": errors})
 
     @app.exception_handler(Exception)
@@ -121,8 +124,9 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         """Log the details, never send them to the client."""
         request_id = getattr(request.state, "request_id", None)
         logger.error("Unhandled exception", exc_info=exc)
-        return JSONResponse(status_code=500,
-                            content={"detail": "Internal server error", "request_id": request_id})
+        return JSONResponse(
+            status_code=500, content={"detail": "Internal server error", "request_id": request_id}
+        )
 
     return app
 

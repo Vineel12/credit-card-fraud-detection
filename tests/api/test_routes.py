@@ -2,6 +2,7 @@ import json
 import logging
 
 import pytest
+from fastapi.testclient import TestClient
 
 from src import __version__
 from src.api.main import validate_security_config
@@ -67,8 +68,8 @@ def test_predict_without_model_is_503(no_model_client, sample_transaction):
 @pytest.mark.parametrize(
     "change",
     [
-        {"Amount": -1},             # negative amount
-        {"V1": "not a number"},     # wrong type
+        {"Amount": -1},  # negative amount
+        {"V1": "not a number"},  # wrong type
         {"unexpected_field": 1.0},  # typo / unknown field
     ],
 )
@@ -164,8 +165,11 @@ def test_metrics_endpoint(client):
 def test_predictions_are_counted(client, sample_transaction):
     def count():
         text = client.get("/metrics/").text
-        line = next(l for l in text.splitlines()
-                    if l.startswith('fraud_predictions_total{prediction_type="single",result="legit"}'))
+        line = next(
+            ln
+            for ln in text.splitlines()
+            if ln.startswith('fraud_predictions_total{prediction_type="single",result="legit"}')
+        )
         return float(line.split()[-1])
 
     before = count()
@@ -225,8 +229,9 @@ def test_logs_carry_request_id(client, sample_transaction, caplog, monkeypatch):
 
     monkeypatch.setattr(client.app.state.detector, "predict", boom)
     with caplog.at_level(logging.ERROR):
-        response = client.post("/api/v1/predict", json=sample_transaction,
-                               headers={"X-Request-ID": "trace-me"})
+        response = client.post(
+            "/api/v1/predict", json=sample_transaction, headers={"X-Request-ID": "trace-me"}
+        )
     assert response.status_code == 500
     assert any(getattr(r, "request_id", None) == "trace-me" for r in caplog.records)
 
@@ -267,9 +272,15 @@ def test_rate_limit(make_client, sample_transaction):
 
 def test_rate_limits_are_separate_per_api_key(make_client, sample_transaction):
     client = make_client(rate_limit_per_minute=1)
-    assert client.post("/api/v1/predict", json=sample_transaction, headers={"X-API-Key": "a"}).status_code == 200
-    assert client.post("/api/v1/predict", json=sample_transaction, headers={"X-API-Key": "b"}).status_code == 200
-    assert client.post("/api/v1/predict", json=sample_transaction, headers={"X-API-Key": "a"}).status_code == 429
+    assert (
+        client.post("/api/v1/predict", json=sample_transaction, headers={"X-API-Key": "a"}).status_code == 200
+    )
+    assert (
+        client.post("/api/v1/predict", json=sample_transaction, headers={"X-API-Key": "b"}).status_code == 200
+    )
+    assert (
+        client.post("/api/v1/predict", json=sample_transaction, headers={"X-API-Key": "a"}).status_code == 429
+    )
 
 
 def test_rate_limit_zero_disables(make_client, sample_transaction):
@@ -344,3 +355,43 @@ def test_route_template_labels(client, path, template):
     else:
         client.get(path)
     assert f'endpoint="{template}"' in client.get("/metrics/").text
+
+
+# --- Error paths -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method_name", "path", "body"),
+    [
+        ("predict", "/api/v1/predict/batch", "batch"),
+        ("explain_prediction", "/api/v1/explain", "single"),
+    ],
+)
+def test_internal_errors_are_masked(client, sample_transaction, monkeypatch, method_name, path, body):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("secret internal detail")
+
+    monkeypatch.setattr(client.app.state.detector, method_name, boom)
+    payload = {"transactions": [sample_transaction]} if body == "batch" else sample_transaction
+    response = client.post(path, json=payload)
+    assert response.status_code == 500
+    assert "secret internal detail" not in response.text
+
+
+def test_explain_without_explainer_is_503(client, sample_transaction):
+    client.app.state.detector.explainer = None
+    assert client.post("/api/v1/explain", json=sample_transaction).status_code == 503
+
+
+def test_unhandled_exception_returns_request_id(client, monkeypatch):
+    from src.api.routes import health
+
+    def boom():
+        raise RuntimeError("secret")
+
+    monkeypatch.setattr(health.psutil, "virtual_memory", boom)
+    # The app is already started by `client`; this client returns 500s instead of re-raising.
+    raw_client = TestClient(client.app, raise_server_exceptions=False)
+    response = raw_client.get("/health/live", headers={"X-Request-ID": "trace-500"})
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal server error", "request_id": "trace-500"}

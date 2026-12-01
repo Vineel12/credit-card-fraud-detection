@@ -333,25 +333,20 @@ The API expects 30 features in the following order:
 ```python
 import requests
 
+
 class FraudDetectionClient:
     def __init__(self, base_url, api_key):
         self.base_url = base_url
-        self.headers = {
-            "X-API-Key": api_key,
-            "Content-Type": "application/json"
-        }
-    
+        self.headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
+
     def predict(self, features, transaction_id=None):
         data = {"features": features}
         if transaction_id:
             data["transaction_id"] = transaction_id
-            
-        response = requests.post(
-            f"{self.base_url}/predict",
-            json=data,
-            headers=self.headers
-        )
+
+        response = requests.post(f"{self.base_url}/predict", json=data, headers=self.headers)
         return response.json()
+
 
 # Usage
 client = FraudDetectionClient("http://localhost:8000", "your-api-key")

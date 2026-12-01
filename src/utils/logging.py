@@ -3,18 +3,19 @@
 import json
 import logging
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
 
 # Set by LoggingMiddleware for the duration of each request.
-request_id_var: ContextVar[Optional[str]] = ContextVar("request_id", default=None)
+request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 _HANDLER_MARK = "_fraud_detection_handler"
 
 # Attributes every LogRecord has; anything else was passed via `extra=`.
 _STANDARD_ATTRS = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {
-    "message", "asctime", "request_id",
+    "message",
+    "asctime",
+    "request_id",
 }
 
 
@@ -31,7 +32,7 @@ class JsonFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         entry = {
-            "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
@@ -48,7 +49,7 @@ class JsonFormatter(logging.Formatter):
 TEXT_FORMAT = "%(asctime)s %(levelname)s %(name)s [%(request_id)s] %(message)s"
 
 
-def setup_logging(level: str = "INFO", fmt: str = "json", log_file: Optional[Path] = None) -> None:
+def setup_logging(level: str = "INFO", fmt: str = "json", log_file: Path | None = None) -> None:
     """Configure the root logger. Safe to call more than once.
 
     Only handlers added by this function are replaced, so pytest's and

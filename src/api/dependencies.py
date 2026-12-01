@@ -4,7 +4,7 @@ import hmac
 import logging
 import time
 from collections import deque
-from typing import Deque, Dict, Optional
+from typing import Deque, Dict
 
 from fastapi import Depends, HTTPException, Request, Response, Security
 from fastapi.security import APIKeyHeader
@@ -24,7 +24,7 @@ def get_config(request: Request) -> Config:
 
 
 def get_fraud_detector(request: Request) -> FraudDetector:
-    detector: Optional[FraudDetector] = getattr(request.app.state, "detector", None)
+    detector: FraudDetector | None = getattr(request.app.state, "detector", None)
     if detector is None:
         raise HTTPException(status_code=503, detail="Fraud detector not initialized")
     return detector
@@ -41,7 +41,7 @@ def get_audit_logger(request: Request) -> AuditLogger:
 
 
 def require_api_key(
-    api_key: Optional[str] = Security(api_key_header),
+    api_key: str | None = Security(api_key_header),
     config: Config = Depends(get_config),
 ) -> None:
     """Reject with 401 unless auth is disabled or the key matches (constant-time compare)."""
@@ -49,14 +49,14 @@ def require_api_key(
         return
 
     if not api_key:
-        raise HTTPException(status_code=401, detail="API key required",
-                            headers={"WWW-Authenticate": "APIKey"})
+        raise HTTPException(
+            status_code=401, detail="API key required", headers={"WWW-Authenticate": "APIKey"}
+        )
 
     expected = config.api_key.get_secret_value().encode("utf-8")
     if not hmac.compare_digest(api_key.encode("utf-8"), expected):
         logger.warning("Rejected request with invalid API key")
-        raise HTTPException(status_code=401, detail="Invalid API key",
-                            headers={"WWW-Authenticate": "APIKey"})
+        raise HTTPException(status_code=401, detail="Invalid API key", headers={"WWW-Authenticate": "APIKey"})
 
 
 class RateLimiter:
@@ -70,15 +70,15 @@ class RateLimiter:
     WINDOW_SECONDS = 60.0
 
     def __init__(self, name: str, setting: str):
-        self.name = name          # bucket group, e.g. "predict"
-        self.setting = setting    # Config field holding the per-minute limit
+        self.name = name  # bucket group, e.g. "predict"
+        self.setting = setting  # Config field holding the per-minute limit
 
     async def __call__(
         self,
         request: Request,
         response: Response,
         config: Config = Depends(get_config),
-        api_key: Optional[str] = Security(api_key_header),
+        api_key: str | None = Security(api_key_header),
     ) -> None:
         limit: int = getattr(config, self.setting)
         if limit <= 0:
@@ -97,8 +97,11 @@ class RateLimiter:
             raise HTTPException(
                 status_code=429,
                 detail="Rate limit exceeded",
-                headers={"Retry-After": str(retry_after), "X-RateLimit-Limit": str(limit),
-                         "X-RateLimit-Remaining": "0"},
+                headers={
+                    "Retry-After": str(retry_after),
+                    "X-RateLimit-Limit": str(limit),
+                    "X-RateLimit-Remaining": "0",
+                },
             )
 
         hits.append(now)

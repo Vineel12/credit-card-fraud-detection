@@ -27,17 +27,24 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         except Exception:
             logger.exception(
                 "Request failed",
-                extra={"method": request.method, "path": request.url.path,
-                       "duration_ms": round((time.perf_counter() - start_time) * 1000, 2)},
+                extra={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "duration_ms": round((time.perf_counter() - start_time) * 1000, 2),
+                },
             )
             raise
         else:
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
             logger.info(
                 "Request completed",
-                extra={"method": request.method, "path": request.url.path,
-                       "status_code": response.status_code, "duration_ms": duration_ms,
-                       "client": request.client.host if request.client else None},
+                extra={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": response.status_code,
+                    "duration_ms": duration_ms,
+                    "client": request.client.host if request.client else None,
+                },
             )
             response.headers["X-Request-ID"] = request_id
             response.headers["X-Process-Time-Ms"] = str(duration_ms)

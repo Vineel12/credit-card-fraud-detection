@@ -58,18 +58,19 @@ def _sum_samples(metric, sample_name: str, **labels: str) -> float:
         sample.value
         for family in metric.collect()
         for sample in family.samples
-        if sample.name == sample_name
-        and all(sample.labels.get(k) == v for k, v in labels.items())
+        if sample.name == sample_name and all(sample.labels.get(k) == v for k, v in labels.items())
     )
 
 
 # --- Recording helpers -----------------------------------------------------
 
+
 def record_predictions(prediction_type: str, predictions: Iterable[int], duration: float) -> None:
     """Count each scored transaction and update the running fraud rate."""
     for is_fraud in predictions:
-        prediction_counter.labels(prediction_type=prediction_type,
-                                  result="fraud" if is_fraud else "legit").inc()
+        prediction_counter.labels(
+            prediction_type=prediction_type, result="fraud" if is_fraud else "legit"
+        ).inc()
     prediction_histogram.labels(prediction_type=prediction_type).observe(duration)
 
     total = _sum_samples(prediction_counter, "fraud_predictions_total")
@@ -87,6 +88,7 @@ def update_active_connections(count: int) -> None:
 
 
 # --- Endpoints -------------------------------------------------------------
+
 
 @router.get("/")
 def get_metrics(detector: FraudDetector = Depends(get_fraud_detector)) -> Response:

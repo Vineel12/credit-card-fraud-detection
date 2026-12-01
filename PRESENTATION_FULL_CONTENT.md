@@ -34,7 +34,7 @@
 ```python
 @app.post("/predict")
 async def predict(tx: Tx):
-    p = model.predict_proba([to_features(tx)])[0,1]
+    p = model.predict_proba([to_features(tx)])[0, 1]
     return {"prob": float(p), "is_fraud": p >= thr}
 ```
 

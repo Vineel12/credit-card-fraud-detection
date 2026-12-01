@@ -8,7 +8,6 @@ from typing import List
 
 import pandas as pd
 
-
 PCA_COLUMNS: List[str] = [f"V{i}" for i in range(1, 29)]
 
 # Feature list of the original v1.0 model (trained on standard-scaled inputs).

@@ -33,8 +33,9 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-def _prediction_response(prediction_id: str, result: Dict[str, Any], i: int,
-                         processing_time_ms: float) -> PredictionResponse:
+def _prediction_response(
+    prediction_id: str, result: Dict[str, Any], i: int, processing_time_ms: float
+) -> PredictionResponse:
     probability = float(result["probabilities"][i])
     return PredictionResponse(
         prediction_id=prediction_id,
@@ -48,8 +49,9 @@ def _prediction_response(prediction_id: str, result: Dict[str, Any], i: int,
     )
 
 
-def _audit_record(request: Request, prediction: PredictionResponse, transaction: Dict[str, Any],
-                  event: str) -> Dict[str, Any]:
+def _audit_record(
+    request: Request, prediction: PredictionResponse, transaction: Dict[str, Any], event: str
+) -> Dict[str, Any]:
     return {
         "event": event,
         "request_id": getattr(request.state, "request_id", None),
@@ -62,8 +64,7 @@ def _audit_record(request: Request, prediction: PredictionResponse, transaction:
     }
 
 
-@router.post("/predict", response_model=PredictionResponse,
-             dependencies=[Depends(predict_rate_limit)])
+@router.post("/predict", response_model=PredictionResponse, dependencies=[Depends(predict_rate_limit)])
 def predict_fraud(
     transaction: TransactionData,
     request: Request,
@@ -78,7 +79,9 @@ def predict_fraud(
         result = detector.predict(pd.DataFrame([payload]))
     except Exception:
         logger.exception("Prediction failed")
-        raise HTTPException(status_code=500, detail="Prediction failed. See server logs for details.")
+        raise HTTPException(
+            status_code=500, detail="Prediction failed. See server logs for details."
+        ) from None
 
     duration = time.perf_counter() - start
     response = _prediction_response(str(uuid.uuid4()), result, 0, duration * 1000)
@@ -87,8 +90,9 @@ def predict_fraud(
     return response
 
 
-@router.post("/predict/batch", response_model=BatchPredictionResponse,
-             dependencies=[Depends(batch_rate_limit)])
+@router.post(
+    "/predict/batch", response_model=BatchPredictionResponse, dependencies=[Depends(batch_rate_limit)]
+)
 def predict_fraud_batch(
     batch: BatchTransactionData,
     request: Request,
@@ -103,7 +107,9 @@ def predict_fraud_batch(
         result = detector.predict(pd.DataFrame(payloads))
     except Exception:
         logger.exception("Batch prediction failed")
-        raise HTTPException(status_code=500, detail="Batch prediction failed. See server logs for details.")
+        raise HTTPException(
+            status_code=500, detail="Batch prediction failed. See server logs for details."
+        ) from None
 
     duration = time.perf_counter() - start
     batch_id = str(uuid.uuid4())
@@ -113,9 +119,13 @@ def predict_fraud_batch(
         for i in range(len(payloads))
     ]
     record_predictions("batch", result["predictions"], duration)
-    background_tasks.add_task(audit.write_many, [
-        _audit_record(request, p, payload, "batch_prediction") for p, payload in zip(predictions, payloads)
-    ])
+    background_tasks.add_task(
+        audit.write_many,
+        [
+            _audit_record(request, p, payload, "batch_prediction")
+            for p, payload in zip(predictions, payloads, strict=True)
+        ],
+    )
     return BatchPredictionResponse(
         prediction_id=batch_id,
         predictions=predictions,
@@ -126,8 +136,7 @@ def predict_fraud_batch(
     )
 
 
-@router.post("/explain", response_model=ExplanationResponse,
-             dependencies=[Depends(predict_rate_limit)])
+@router.post("/explain", response_model=ExplanationResponse, dependencies=[Depends(predict_rate_limit)])
 def explain_prediction(
     transaction: TransactionData,
     request: Request,
@@ -148,7 +157,9 @@ def explain_prediction(
         explanation = detector.explain_prediction(df, num_features)[0]
     except Exception:
         logger.exception("Explanation failed")
-        raise HTTPException(status_code=500, detail="Explanation failed. See server logs for details.")
+        raise HTTPException(
+            status_code=500, detail="Explanation failed. See server logs for details."
+        ) from None
 
     duration = time.perf_counter() - start
     prediction = _prediction_response(str(uuid.uuid4()), result, 0, duration * 1000)

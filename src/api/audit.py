@@ -3,7 +3,7 @@
 import json
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -30,7 +30,7 @@ class AuditLogger:
     def write_many(self, records: List[Dict[str, Any]]) -> None:
         if not self.enabled or not records:
             return
-        logged_at = datetime.now(timezone.utc).isoformat()
+        logged_at = datetime.now(UTC).isoformat()
         lines = "".join(
             json.dumps({"logged_at": logged_at, **record}, default=str) + "\n" for record in records
         )

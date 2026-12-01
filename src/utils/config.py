@@ -5,7 +5,7 @@ upper case, e.g. ``MODEL_VERSION=v2.0`` or ``CORS_ORIGINS=https://a.com,https://
 """
 
 from pathlib import Path
-from typing import Annotated, List, Literal, Optional
+from typing import Annotated, List, Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -56,8 +56,10 @@ class Config(BaseSettings):
     val_size: float = Field(default=0.2, gt=0, lt=1, description="Early stopping + threshold choice")
     feature_columns: List[str] = Field(default_factory=lambda: list(RAW_FEATURE_COLUMNS))
     target_column: str = "Class"
-    fraud_threshold: Optional[float] = Field(
-        default=None, ge=0, le=1,
+    fraud_threshold: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
         description="Override for the threshold saved with the model. Leave unset normally.",
     )
 
@@ -66,7 +68,7 @@ class Config(BaseSettings):
     log_format: Literal["json", "text"] = "json"
     enable_metrics: bool = True
     audit_log_enabled: bool = True
-    audit_log_path: Optional[Path] = None  # default: <logs_dir>/audit.jsonl
+    audit_log_path: Path | None = None  # default: <logs_dir>/audit.jsonl
 
     # Security
     enable_auth: bool = False

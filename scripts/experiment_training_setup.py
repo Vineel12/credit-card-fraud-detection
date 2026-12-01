@@ -3,10 +3,15 @@
 Usage: python scripts/experiment_training_setup.py data/raw/creditcard.csv
 Results: reports/phase2_experiment.md
 """
-import sys, time
-import numpy as np, pandas as pd, xgboost as xgb
+
+import sys
+import time
+
+import numpy as np
+import pandas as pd
+import xgboost as xgb
+from sklearn.metrics import average_precision_score, precision_recall_curve, roc_auc_score
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import average_precision_score, roc_auc_score, precision_recall_curve
 
 df = pd.read_csv(sys.argv[1])
 y = df["Class"].values
@@ -22,10 +27,18 @@ tr, tmp = train_test_split(idx, test_size=0.4, stratify=y, random_state=42)
 va, te = train_test_split(tmp, test_size=0.5, stratify=y[tmp], random_state=42)
 spw_full = (y[tr] == 0).sum() / (y[tr] == 1).sum()
 
+
 def run(name, cols, spw, old=False):
     X = df[cols].values
-    params = dict(objective="binary:logistic", tree_method="hist", random_state=42,
-                  max_depth=6, subsample=0.8, colsample_bytree=0.8, n_jobs=-1)
+    params = dict(
+        objective="binary:logistic",
+        tree_method="hist",
+        random_state=42,
+        max_depth=6,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        n_jobs=-1,
+    )
     if old:
         params.update(n_estimators=100, learning_rate=0.1, eval_metric="auc", early_stopping_rounds=10)
     else:
@@ -37,10 +50,14 @@ def run(name, cols, spw, old=False):
     prec, rec, thr = precision_recall_curve(y[va], p)
     f1 = 2 * prec * rec / np.maximum(prec + rec, 1e-12)
     i = np.nanargmax(f1[:-1])
-    print(f"{name:<38} spw={spw:>6.1f} best_it={m.best_iteration:>4} "
-          f"PR-AUC={average_precision_score(y[va], p):.4f} ROC={roc_auc_score(y[va], p):.4f} "
-          f"bestF1={f1[i]:.4f}@{thr[i]:.3f} (P={prec[i]:.3f} R={rec[i]:.3f}) "
-          f"prob[min,max]=[{p.min():.3f},{p.max():.3f}] {time.time()-t:.1f}s", flush=True)
+    print(
+        f"{name:<38} spw={spw:>6.1f} best_it={m.best_iteration:>4} "
+        f"PR-AUC={average_precision_score(y[va], p):.4f} ROC={roc_auc_score(y[va], p):.4f} "
+        f"bestF1={f1[i]:.4f}@{thr[i]:.3f} (P={prec[i]:.3f} R={rec[i]:.3f}) "
+        f"prob[min,max]=[{p.min():.3f},{p.max():.3f}] {time.time() - t:.1f}s",
+        flush=True,
+    )
+
 
 run("OLD setup (raw, auc, patience 10)", feature_sets["raw (Time,V,Amount)"], spw_full, old=True)
 for fs, cols in feature_sets.items():

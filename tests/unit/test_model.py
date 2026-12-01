@@ -35,11 +35,15 @@ def test_prepare_features_never_fits_or_mutates(trained_detector, synthetic_df):
 
 # --- Training --------------------------------------------------------------
 
+
 def test_split_is_stratified_and_disjoint(test_config, synthetic_df):
     train, val, test = FraudDetector(test_config).split_data(synthetic_df)
     assert len(train) + len(val) + len(test) == len(synthetic_df)
-    assert not (set(train.index) & set(val.index) or set(train.index) & set(test.index)
-                or set(val.index) & set(test.index))
+    assert not (
+        set(train.index) & set(val.index)
+        or set(train.index) & set(test.index)
+        or set(val.index) & set(test.index)
+    )
     overall = synthetic_df["Class"].mean()
     for part in (train, val, test):
         assert abs(part["Class"].mean() - overall) < 0.01
@@ -92,6 +96,7 @@ def test_predict_applies_threshold(trained_detector, synthetic_df):
 
 
 # --- Saving / loading ------------------------------------------------------
+
 
 def test_metadata_contains_no_secrets(trained_detector, tmp_path):
     trained_detector.save_model(tmp_path)
@@ -169,8 +174,9 @@ def test_legacy_v1_model_still_loads(test_config, tmp_path, synthetic_df):
     joblib.dump(model, tmp_path / "model_v0.0.1.joblib")
     joblib.dump(scaler, tmp_path / "scaler_v0.0.1.joblib")
     (tmp_path / "explainer_v0.0.1.joblib").write_bytes(b"not a pickle")
-    (tmp_path / "metadata_v0.0.1.json").write_text(json.dumps(
-        {"feature_names": LEGACY_FEATURES, "fraud_threshold": 0.8}))
+    (tmp_path / "metadata_v0.0.1.json").write_text(
+        json.dumps({"feature_names": LEGACY_FEATURES, "fraud_threshold": 0.8})
+    )
 
     loaded = FraudDetector(test_config)
     loaded.load_model(tmp_path)

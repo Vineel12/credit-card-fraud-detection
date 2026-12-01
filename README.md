@@ -125,18 +125,12 @@ docker-compose up --build
 import requests
 
 # Single prediction
-response = requests.post(
-    "http://localhost:8000/predict",
-    json={"features": [1.2, -0.5, 0.8, ...]}
-)
+response = requests.post("http://localhost:8000/predict", json={"features": [1.2, -0.5, 0.8, ...]})
 result = response.json()
 print(f"Fraud probability: {result['fraud_probability']:.4f}")
 
 # Get explanation
-response = requests.post(
-    "http://localhost:8000/explain",
-    json={"features": [1.2, -0.5, 0.8, ...]}
-)
+response = requests.post("http://localhost:8000/explain", json={"features": [1.2, -0.5, 0.8, ...]})
 explanation = response.json()
 ```
 

@@ -36,6 +36,7 @@ extend-exclude = [".venv"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]
 ignore = [
+    "E501",   # line length is handled by `ruff format`; remaining long lines are string literals
     "S104",   # binding to 0.0.0.0 is intended inside containers
     "B008",   # FastAPI's Depends() in argument defaults is the documented pattern
     "S301",   # joblib/pickle is only used to load the legacy v1.0 model from our own models dir

@@ -32,6 +32,7 @@ from fastapi import FastAPI
 
 app = FastAPI()
 
+
 @app.post("/predict")
 async def predict_fraud(transaction_data):
     # This is like a waiter taking your order
@@ -191,12 +192,7 @@ Like a nurse checking your vital signs:
 ```python
 @app.get("/health")
 async def health_check():
-    return {
-        "status": "healthy",
-        "model_loaded": True,
-        "database_connected": True,
-        "memory_usage": "60%"
-    }
+    return {"status": "healthy", "model_loaded": True, "database_connected": True, "memory_usage": "60%"}
 ```
 
 ## 🧪 Testing: Making Sure Everything Works
@@ -210,7 +206,8 @@ def test_fraud_prediction():
     # Test with known fraud transaction
     result = api.predict([suspicious_transaction])
     assert result["is_fraud"] == True
-    
+
+
 def test_legitimate_prediction():
     # Test with known good transaction
     result = api.predict([normal_transaction])
@@ -266,7 +263,7 @@ API_PORT = 8000
 LOG_LEVEL = "DEBUG"
 
 # Production settings (for real users)
-DEBUG = False  
+DEBUG = False
 API_PORT = 80
 LOG_LEVEL = "ERROR"
 ```
@@ -316,6 +313,7 @@ async def predict_fraud(data):
     result = model.predict(data)  # < 100ms
     return result
 
+
 # Slow training: Asynchronous (background job)
 @app.post("/train")
 async def retrain_model(data):
@@ -342,6 +340,7 @@ Real-world requirements:
 ```python
 # Cache model in memory (like keeping tools handy)
 model = load_model()  # Load once at startup
+
 
 # Cache frequent predictions
 @lru_cache(maxsize=1000)

@@ -11,7 +11,6 @@ from typing import Callable
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
-
 # JSON API responses never need to load anything, so lock them down fully.
 API_CSP = "default-src 'none'; frame-ancestors 'none'"
 

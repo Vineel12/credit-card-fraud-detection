@@ -33,7 +33,14 @@ def make_synthetic_data(n_rows: int = 3000, fraud_rate: float = 0.05, seed: int 
 @pytest.fixture
 def test_config(tmp_path, monkeypatch) -> Config:
     """Settings isolated from the developer's environment and .env file."""
-    for var in ("FRAUD_THRESHOLD", "ENABLE_AUTH", "API_KEY", "MODEL_VERSION", "CORS_ORIGINS", "ALLOWED_HOSTS"):
+    for var in (
+        "FRAUD_THRESHOLD",
+        "ENABLE_AUTH",
+        "API_KEY",
+        "MODEL_VERSION",
+        "CORS_ORIGINS",
+        "ALLOWED_HOSTS",
+    ):
         monkeypatch.delenv(var, raising=False)
     return Config(
         _env_file=None,
@@ -56,8 +63,9 @@ def synthetic_df() -> pd.DataFrame:
 @pytest.fixture(scope="session")
 def _session_trained(synthetic_df, tmp_path_factory) -> FraudDetector:
     """Train once per test session (keeps the suite fast)."""
-    config = Config(_env_file=None, model_version=TEST_VERSION,
-                    models_dir=tmp_path_factory.mktemp("session_models"))
+    config = Config(
+        _env_file=None, model_version=TEST_VERSION, models_dir=tmp_path_factory.mktemp("session_models")
+    )
     detector = FraudDetector(config)
     detector.train(synthetic_df, xgb_params={"n_estimators": 200})
     return detector

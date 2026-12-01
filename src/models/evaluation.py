@@ -4,7 +4,7 @@ Accuracy is deliberately not the headline metric: with ~0.17% fraud, a model
 that never flags anything is 99.8% accurate.
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 import numpy as np
 from sklearn.metrics import (
@@ -86,7 +86,7 @@ def evaluate(
     }
 
 
-def summarize_probabilities(y_prob: np.ndarray) -> Optional[Dict[str, float]]:
+def summarize_probabilities(y_prob: np.ndarray) -> Dict[str, float] | None:
     """Range of predicted probabilities - a quick sanity check on the model."""
     if len(y_prob) == 0:
         return None
