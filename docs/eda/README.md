@@ -24,8 +24,8 @@ Fraud skews towards very small amounts. **24% of frauds are between $0.90 and $1
 
 ![Amount by class](amount_by_class.png)
 
-## Feature importance (model v2.0)
+## Feature importance (model v2.1)
 
-Mean absolute SHAP value per feature. `V14` and `V4` dominate, followed by `V10` and `V12`. `Amount` ranks 10th.
+Mean absolute SHAP value per feature. `V14` and `V4` dominate, followed by `V12` and `V10`. `Amount` ranks 10th.
 
 ![SHAP importance](shap_importance.png)

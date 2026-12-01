@@ -1,0 +1,25 @@
+# Development and experiment environment (tests, linting, training, tuning, MLflow).
+#
+# Useful when the local Python environment can't be used, e.g. when Windows
+# Smart App Control blocks unsigned compiled packages in the venv.
+#
+#   docker build -f Dockerfile.dev -t fraud-dev .
+#   docker run --rm -v "${PWD}:/work" fraud-dev python tasks.py check
+#   docker run --rm -v "${PWD}:/work" fraud-dev python -m src.train
+#
+# The project folder is mounted at /work, so code, models and reports are read
+# and written in place. Rebuild only when requirements*.txt change.
+FROM python:3.13-slim
+
+# libgomp1: OpenMP runtime for XGBoost and LightGBM; git: pre-commit
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 git \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt requirements-dev.txt requirements-ml.txt /tmp/req/
+RUN pip install --no-cache-dir --disable-pip-version-check -r /tmp/req/requirements-ml.txt
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    MPLBACKEND=Agg
+WORKDIR /work

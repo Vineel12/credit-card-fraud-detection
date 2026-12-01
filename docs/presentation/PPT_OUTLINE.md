@@ -1,12 +1,12 @@
 # 🎯 Fraud Detection System - PowerPoint Presentation Outline
 
-> **Note (updated 2026-12-01):** this outline was written for the original v1.0 system. Several of its numbers and features are out of date. Use these **current v2.0 figures** when presenting (sources: [MODEL_CARD.md](../MODEL_CARD.md), [IMPROVEMENT_PLAN.md](../../IMPROVEMENT_PLAN.md)):
+> **Note (updated 2026-12-01):** this outline was written for the original v1.0 system. Several of its numbers and features are out of date. Use these **current v2.1 figures** when presenting (sources: [MODEL_CARD.md](../MODEL_CARD.md), [IMPROVEMENT_PLAN.md](../../IMPROVEMENT_PLAN.md)):
 >
-> | | v1.0 (this outline) | **v2.0 (current)** |
+> | | v1.0 (this outline) | **v2.1 (current)** |
 > |---|---|---|
-> | Precision / recall (test) | 0.24 / 0.86 at threshold 0.5 | **0.95 / 0.81** at 0.774, chosen on validation |
-> | PR-AUC | not reported | **0.88** (test); 0.69 → 0.83 on the same validation data |
-> | Latency | "< 100 ms" (target) | **about 7 ms** per prediction, about 22,000 transactions/s per container (measured) |
+> | Precision / recall (test) | 0.24 / 0.86 at threshold 0.5 | **0.90 / 0.84**, threshold chosen on validation; probabilities calibrated |
+> | PR-AUC | not reported | **0.88** (test). XGBoost beat LightGBM, random forest, CatBoost and logistic regression in 5-fold CV |
+> | Latency | "< 100 ms" (target) | **about 5 ms** server time per prediction; 13,000–22,000 transactions/s per container in batches (measured) |
 > | Tests | 5 (1 failing) | **120+**, 96% coverage, CI |
 > | Not built | Kafka streaming, Kubernetes, a `/train` endpoint, encryption | — still not built (see the plan's Phase 7) |
 > | Added | — | Drift monitoring (PSI), audit log, rate limiting, Grafana dashboard, AWS Terraform |

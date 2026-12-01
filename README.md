@@ -2,7 +2,7 @@
 
 A credit-card fraud detection service: an **XGBoost** model trained on the Kaggle credit-card dataset, served by **FastAPI** with **SHAP** explanations, Prometheus metrics, drift monitoring, Docker and an AWS (ECS Fargate) Terraform setup.
 
-On a held-out test set the model catches **81% of frauds (80 of 99) with 95% precision**: 4 false alarms among 56,863 legitimate transactions. A single prediction takes **about 7 ms**.
+On a held-out test set the model catches **84% of frauds (83 of 99) with 90% precision**: 9 false alarms among 56,863 legitimate transactions. Its probabilities are **calibrated**, so a score of 0.9 really means about a 90% chance of fraud. A single prediction takes **about 5 ms** of server time.
 
 ## Contents
 
@@ -18,7 +18,7 @@ On a held-out test set the model catches **81% of frauds (80 of 99) with 95% pre
 
 | Area | What it does |
 |---|---|
-| **Model** | XGBoost on 29 features (`V1`–`V28`, `Amount`). Stratified train/validation/test split, early stopping on PR-AUC, decision threshold chosen on validation and saved with the model, native JSON model format (no pickles) |
+| **Model** | XGBoost on 29 features (`V1`–`V28`, `Amount`), chosen over 4 alternatives by cross-validation and tuned with Optuna. Stratified train/validation/test split, early stopping on PR-AUC, Platt-calibrated probabilities, decision threshold chosen on validation and saved with the model, native JSON model format (no pickles), optional MLflow tracking |
 | **API** | `/api/v1/predict`, `/predict/batch` (up to 1000), `/explain` (SHAP top features), `/health/*`, `/metrics/`. Validates input (rejects NaN, unknown fields and negative amounts) |
 | **Security** | Optional API key (`X-API-Key`, kept in a secret store on AWS), per-client rate limiting, CORS and trusted hosts from config, security headers, no error details or secrets in responses |
 | **Observability** | JSON logs with a request ID on every line; an audit log of every prediction; Prometheus metrics; PSI data-drift detection; 8 alert rules; a Grafana dashboard |
@@ -41,7 +41,7 @@ Download `creditcard.csv` from [Kaggle](https://www.kaggle.com/datasets/mlg-ulb/
 .\.venv\Scripts\python.exe tasks.py serve                    # http://localhost:8000/docs
 ```
 
-Try it from a second terminal. This transaction has extreme values for the model's most important features, so it is flagged (`is_fraud: True`, probability about 0.995):
+Try it from a second terminal. This transaction has extreme values for the model's most important features, so it is flagged (`is_fraud: True`, calibrated probability about 0.93):
 
 ```powershell
 $tx = @{ Time = 0; Amount = 1.0 }; 1..28 | ForEach-Object { $tx["V$_"] = 0.0 }
@@ -57,13 +57,19 @@ docker compose up --build -d     # API :8000, Prometheus :9090, Grafana :3000 (a
 
 ## Model performance
 
-Model `v2.0`, test split (56,962 transactions, never used for training or tuning), threshold 0.774:
+Model `v2.1`, test split (56,962 transactions, never used for training, tuning or calibration), threshold 0.193 (calibrated probability):
 
 | PR-AUC | ROC-AUC | Precision | Recall | F1 | Caught / false alarms / missed |
 |---|---|---|---|---|---|
-| **0.881** | 0.975 | **0.952** | **0.808** | 0.874 | 80 / 4 / 19 |
+| **0.879** | 0.977 | **0.902** | **0.838** | 0.869 | 83 / 9 / 16 |
 
-With 99 test frauds, recall has a 95% confidence interval of 72–87%. The [model card](docs/MODEL_CARD.md) has the details, limitations and how this compares with v1.0: precision rose from 0.24 to 0.95, after an early-stopping bug was found and fixed.
+With 99 test frauds, recall has a 95% confidence interval of 75–90%. How the model was chosen:
+
+- **Model family:** XGBoost beat LightGBM, random forest, CatBoost and logistic regression in 5-fold cross-validation ([comparison](reports/model_comparison.md)).
+- **Settings:** tuned with Optuna. The gain was within noise ([tuning](reports/tuning/xgb_tuning.md)).
+- **Calibration:** Platt scaling ([calibration](reports/calibration_comparison.md)).
+
+The [model card](docs/MODEL_CARD.md) has the details and limitations. It also compares v2.1 with v2.0 (equal ranking quality, different precision/recall trade-off) and with v1.0, whose precision was 0.24 before an early-stopping bug was fixed.
 
 ## Project structure
 
@@ -81,7 +87,8 @@ With 99 test frauds, recall has a 95% confidence interval of 72–87%. The [mode
 ├── deployment/
 │   ├── monitoring/       Prometheus config + alert rules, Grafana dashboard
 │   └── aws/              Terraform (ECS Fargate) and deploy.sh
-├── Dockerfile, compose.yaml, .dockerignore
+├── Dockerfile, compose.yaml, .dockerignore   API image and local stack
+├── Dockerfile.dev        Development/experiment container (tests, training, tuning)
 ├── pyproject.toml        pytest, coverage, ruff, mypy settings
 ├── tasks.py              Task runner: install, train, serve, test, lint, check, docker
 └── IMPROVEMENT_PLAN.md   The step-by-step plan this version was built from, with results per phase
@@ -97,10 +104,28 @@ Not in git: `data/` (dataset), `models/` (regenerate with `python -m src.train`)
 .\.venv\Scripts\python.exe tasks.py format     # auto-fix lint + format
 ```
 
-Retrain with different settings, for example a business-cost threshold:
+Retrain with different settings under a new version tag, for example with a business-cost threshold:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.train --version v2.1 --threshold-strategy cost --cost-fn 200 --cost-fp 5
+.\.venv\Scripts\python.exe -m src.train --version v2.2 --threshold-strategy cost --cost-fn 200 --cost-fp 5
+```
+
+Model experiments need the extra libraries in `requirements-ml.txt` (LightGBM, CatBoost, Optuna, MLflow):
+
+| Command | What it does |
+|---|---|
+| `python scripts/compare_models.py` | Compare 5 model families with 5-fold CV → `reports/model_comparison.md` |
+| `python scripts/tune_xgboost.py` | Optuna search, then a CV check → `reports/tuning/` |
+| `python scripts/compare_calibration.py` | Choose a calibration method → `reports/calibration_comparison.md` |
+| `python -m src.train --mlflow` | Also log the run (params, metrics, model, report) to MLflow; browse with `mlflow ui` |
+| `python scripts/benchmark_api.py` | Measure latency and throughput of a running API |
+
+**If your local Python environment is blocked** (for example, Windows Smart App Control can block the compiled packages in `.venv`), run everything in the development container instead:
+
+```powershell
+docker build -f Dockerfile.dev -t fraud-dev .
+docker run --rm -v "${PWD}:/work" fraud-dev python tasks.py check
+docker run --rm -v "${PWD}:/work" fraud-dev python -m src.train
 ```
 
 ## Documentation
@@ -120,6 +145,6 @@ Retrain with different settings, for example a business-cost threshold:
 
 - `V1`–`V28` are anonymised PCA features that exist only in this dataset. A real deployment needs the original features and a retrained model.
 - The data covers 2 days, and the split is random rather than by time, so the scores above are likely optimistic for future traffic.
-- Probabilities are not calibrated: use `is_fraud`, or compare the score with the threshold.
+- SHAP explanations describe the raw (uncalibrated) model score. See the model card.
 - Rate limits, metrics and drift windows are kept per process. Scale with more containers, not more workers.
 - The AWS Terraform passes `terraform validate` but has not been applied to a real account yet.

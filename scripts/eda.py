@@ -1,6 +1,6 @@
 """Regenerate the exploratory-analysis charts in docs/eda/.
 
-Usage:  python scripts/eda.py [--data data/raw/creditcard.csv] [--model-version v2.0]
+Usage:  python scripts/eda.py [--data data/raw/creditcard.csv] [--model-version v2.1]
 
 Charts:
   correlation_heatmap.png   Pearson correlations of all raw columns
@@ -136,7 +136,7 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--data", type=Path, default=ROOT / "data" / "raw" / "creditcard.csv")
-    parser.add_argument("--model-version", default="v2.0")
+    parser.add_argument("--model-version", default="v2.1")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 

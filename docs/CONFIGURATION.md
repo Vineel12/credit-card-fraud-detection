@@ -19,7 +19,7 @@ Priority: environment variable > `.env` > default.
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
-| `MODEL_VERSION` | str | `v2.0` | Which `models/model_<version>.json` to load, and the tag `python -m src.train` saves under |
+| `MODEL_VERSION` | str | `v2.1` | Which `models/model_<version>.json` to load, and the tag `python -m src.train` saves under |
 | `MODEL_NAME` | str | `xgboost_fraud_detector` | Descriptive name stored in the model metadata |
 | `FRAUD_THRESHOLD` | float 0–1 | unset | **Override** for the threshold saved with the model. Leave unset unless you have a reason; retraining with `--threshold-strategy cost` is the better way to change it |
 | `TEST_SIZE` | float | `0.2` | Share of data held out for the final test report (training only) |

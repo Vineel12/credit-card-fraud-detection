@@ -79,3 +79,60 @@ def test_cli_cost_strategy_and_legacy_features(monkeypatch, tmp_path, csv_path):
 def test_cli_missing_data_exits(monkeypatch, tmp_path):
     with pytest.raises(SystemExit, match="Dataset not found"):
         run_cli(monkeypatch, "--data", str(tmp_path / "missing.csv"))
+
+
+def test_cli_params_file_and_calibration(monkeypatch, tmp_path, csv_path):
+    params = tmp_path / "params.json"
+    params.write_text(json.dumps({"max_depth": 3, "n_estimators": 150, "scale_pos_weight": 5.0}))
+    run_cli(
+        monkeypatch,
+        "--data",
+        str(csv_path),
+        "--version",
+        "v9.7",
+        "--output-dir",
+        str(tmp_path),
+        "--report-dir",
+        str(tmp_path),
+        "--params",
+        str(params),
+        "--calibration",
+        "platt",
+    )
+
+    metadata = json.loads((tmp_path / "metadata_v9.7.json").read_text())
+    assert metadata["calibration"]["method"] == "platt"
+    assert metadata["training_metrics"]["xgb_params"]["max_depth"] == 3
+    assert metadata["training_metrics"]["scale_pos_weight"] == {"strategy": "params", "value": 5.0}
+    report = (tmp_path / "training_report_v9.7.md").read_text()
+    assert "## Calibration (platt" in report
+    assert report.isascii()
+
+
+def test_cli_logs_to_mlflow(monkeypatch, tmp_path, csv_path):
+    mlflow = pytest.importorskip("mlflow")  # optional dependency (requirements-ml.txt)
+    tracking = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", tracking)
+    monkeypatch.chdir(tmp_path)  # MLflow's default artifact folder is relative to the working directory
+    run_cli(
+        monkeypatch,
+        "--data",
+        str(csv_path),
+        "--version",
+        "v9.6",
+        "--output-dir",
+        str(tmp_path),
+        "--report-dir",
+        str(tmp_path),
+        "--mlflow",
+        "--mlflow-experiment",
+        "test-exp",
+    )
+
+    client = mlflow.tracking.MlflowClient(tracking_uri=tracking)
+    experiment = client.get_experiment_by_name("test-exp")
+    (run,) = client.search_runs([experiment.experiment_id])
+    assert run.data.params["version"] == "v9.6"
+    assert run.data.metrics["test_pr_auc"] > 0.5
+    artifacts = {a.path for a in client.list_artifacts(run.info.run_id)}
+    assert {"model_v9.6.json", "metadata_v9.6.json", "training_report_v9.6.md"} <= artifacts

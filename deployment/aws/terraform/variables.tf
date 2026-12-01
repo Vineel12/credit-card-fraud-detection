@@ -31,7 +31,7 @@ variable "image_tag" {
 variable "model_version" {
   description = "Model version baked into the image to serve (MODEL_VERSION)"
   type        = string
-  default     = "v2.0"
+  default     = "v2.1"
 }
 
 variable "cpu" {

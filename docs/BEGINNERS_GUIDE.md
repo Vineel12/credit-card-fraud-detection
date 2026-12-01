@@ -65,7 +65,7 @@ Our AI does the same with transactions:
 
 ```
 One decision tree:  one simple flowchart ("is V14 < -5? is Amount < 2? ...")
-XGBoost:            705 small flowcharts, each built to fix the mistakes of the ones before it.
+XGBoost:            512 small flowcharts, each built to fix the mistakes of the ones before it.
                     Their scores are added up into one fraud score.
 ```
 
@@ -75,7 +75,7 @@ XGBoost:            705 small flowcharts, each built to fix the mistakes of the 
 - **vs Random Forest**: Also many trees, but built independently and averaged. Boosting is often more accurate on tabular data (not benchmarked here yet: plan item 2.7)
 - **vs SVM**: Works well but slower and harder to explain
 
-**Simple explanation**: imagine a first fraud analyst writes rough rules. A second analyst looks only at the cases the first got wrong and adds corrections. A third corrects the second, and so on, 705 times. Adding up everyone's corrections gives a very accurate score.
+**Simple explanation**: imagine a first fraud analyst writes rough rules. A second analyst looks only at the cases the first got wrong and adds corrections. A third corrects the second, and so on, 512 times. Adding up everyone's corrections gives a very accurate score.
 
 ### What is SHAP?
 **SHAP** is like having the AI explain its reasoning:
@@ -331,7 +331,7 @@ def predict_fraud(transaction: TransactionData, ...):
 Training is **not** an API endpoint. It's a separate command (`python -m src.train`) that produces a new model version you can review before switching to it. Retraining automatically inside the API would mean an untested model could start making decisions.
 
 ### Storage
-There is no database. The model is a file (`models/model_v2.0.json`), and every prediction is appended to an audit log file (`logs/audit.jsonl`, one JSON object per line). A database becomes worthwhile once you need to query past predictions or store analyst feedback for retraining.
+There is no database. The model is a file (`models/model_v2.1.json`), and every prediction is appended to an audit log file (`logs/audit.jsonl`, one JSON object per line). A database becomes worthwhile once you need to query past predictions or store analyst feedback for retraining.
 
 ## 📈 Performance Considerations
 
@@ -408,12 +408,13 @@ target_value = 60   # add containers when average CPU is above 60%
 What the model does on the 56,962 test transactions it never saw during training:
 
 ```
-99 frauds      -> 80 caught, 19 missed
-56,863 normal  -> 56,859 passed, 4 wrongly flagged
+99 frauds      -> 83 caught, 16 missed
+56,863 normal  -> 56,854 passed, 9 wrongly flagged
 ```
 
-- **Precision 95%:** when it flags something, it's almost always fraud, so reviewers don't waste time.
-- **Recall 81%:** it catches about 4 out of 5 frauds.
+- **Precision 90%:** when it flags something, it's fraud 9 times out of 10, so reviewers don't waste much time.
+- **Recall 84%:** it catches about 5 out of 6 frauds.
+- **Calibrated:** a transaction scored at 0.9 really is fraud about 90% of the time, so the number itself is meaningful.
 - **The threshold is a business decision.** Lowering it catches more fraud but flags more legitimate customers. If you know what a missed fraud and a false alarm each cost, the training command can pick the threshold that minimises total cost (`--threshold-strategy cost`).
 
 These numbers come from 2 days of anonymised European card data. Results on another bank's data would differ.
@@ -481,7 +482,7 @@ Future: Test different models simultaneously
 ## 🎉 What Was Achieved
 
 1. **Restructured:** a single 12,660-line notebook became a tested Python package (`src/`) with an API, a training command and a deployment setup.
-2. **A better model:** precision went from 24% to 95% at similar recall, after fixing how training decided when to stop.
+2. **A better model:** precision went from 24% to 90–95% at similar or better recall, after fixing how training decided when to stop. XGBoost then beat four other model types in cross-validation, and its probabilities were calibrated.
 3. **Tested:** 120+ automated tests that run in about 10 seconds without needing the dataset.
 4. **Observable:** metrics, alerts, a dashboard, data-drift detection, and an audit log of every decision.
 5. **Deployable:** a Docker image, a local monitoring stack, and Terraform for AWS.

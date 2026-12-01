@@ -55,7 +55,8 @@ def test_training_reports_validation_and_test(trained_detector):
         assert {"pr_auc", "roc_auc", "precision", "recall", "confusion_matrix"} <= metrics[split].keys()
     # threshold is chosen on validation and stored on the detector
     assert metrics["validation"]["threshold"] == trained_detector.threshold
-    assert metrics["best_iteration"] > 0
+    # The synthetic data is separable after one tree on some platforms, so 0 is valid
+    assert isinstance(metrics["best_iteration"], int) and metrics["best_iteration"] >= 0
     assert metrics["test"]["pr_auc"] > 0.9  # synthetic data is easy to separate
 
 

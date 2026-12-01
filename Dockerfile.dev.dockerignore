@@ -1,0 +1,6 @@
+# Build context for Dockerfile.dev: only the requirements files are needed
+# (the project itself is mounted at run time).
+*
+!requirements.txt
+!requirements-dev.txt
+!requirements-ml.txt

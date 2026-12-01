@@ -1,6 +1,6 @@
 # API reference
 
-The interactive docs at **`/docs`** (Swagger UI) and **`/redoc`** are generated from the code and always match it. This page explains the endpoints in plain terms and shows real responses from model v2.0.
+The interactive docs at **`/docs`** (Swagger UI) and **`/redoc`** are generated from the code and always match it. This page explains the endpoints in plain terms and shows real responses from model v2.1.
 
 Base URL locally: `http://localhost:8000`
 
@@ -25,7 +25,7 @@ Base URL locally: `http://localhost:8000`
 
 ## Request format
 
-Every transaction has the 30 columns of the training data. `Time` is accepted for compatibility, but v2.0 ignores it.
+Every transaction has the 30 columns of the training data. `Time` is accepted for compatibility, but v2.0 and later ignore it.
 
 ```json
 {"Time": 0.0, "V1": -1.3598, "V2": -0.0728, "V3": 2.5363, "V4": 1.3782, "V5": -0.3383, "V6": 0.4624,
@@ -54,19 +54,19 @@ curl -X POST http://localhost:8000/api/v1/predict \
 {
   "prediction_id": "88b56f4c-79ec-47ba-bfe6-0666f719dd63",
   "is_fraud": false,
-  "fraud_probability": 1.7479022062616423e-05,
-  "confidence_score": 0.9999825209779374,
-  "model_version": "v2.0",
-  "processing_time_ms": 3.40,
-  "timestamp": 1796125113.269429,
-  "threshold_used": 0.7741198539733887
+  "fraud_probability": 0.000595788128966079,
+  "confidence_score": 0.9994042118710339,
+  "model_version": "v2.1",
+  "processing_time_ms": 5.62,
+  "timestamp": 1796130731.52,
+  "threshold_used": 0.19326687626087782
 }
 ```
 
 | Field | Meaning |
 |---|---|
 | `is_fraud` | `fraud_probability >= threshold_used` |
-| `fraud_probability` | The model's score. **Not calibrated**: compare it with the threshold rather than reading it as a percentage (see the [model card](MODEL_CARD.md#limitations)) |
+| `fraud_probability` | **Calibrated** probability of fraud (Platt scaling, v2.1+): 0.9 means about a 90% chance. Models before v2.1 return uncalibrated scores |
 | `confidence_score` | `max(p, 1 - p)` |
 | `threshold_used` | The threshold saved with the model, unless the `FRAUD_THRESHOLD` setting overrides it |
 
@@ -78,9 +78,9 @@ Body: `{"transactions": [ <transaction>, ... ]}` with 1–1000 items.
 {
   "prediction_id": "6b5a5db1-8a4c-4bba-9685-2fe5b7f7f5eb",
   "predictions": [
-    {"prediction_id": "6b5a5db1-8a4c-4bba-9685-2fe5b7f7f5eb_0", "is_fraud": false, "fraud_probability": 1.7479e-05,
-     "confidence_score": 0.99998, "model_version": "v2.0", "processing_time_ms": 0.0, "timestamp": 1796125113.30,
-     "threshold_used": 0.7741198539733887}
+    {"prediction_id": "6b5a5db1-8a4c-4bba-9685-2fe5b7f7f5eb_0", "is_fraud": false, "fraud_probability": 0.000596,
+     "confidence_score": 0.999404, "model_version": "v2.1", "processing_time_ms": 0.0, "timestamp": 1796130731.60,
+     "threshold_used": 0.19326687626087782}
   ],
   "total_transactions": 2,
   "fraud_count": 0,
@@ -100,25 +100,27 @@ Same body as `/predict`. `num_features` (1–50, default 5) is how many top cont
   "prediction_id": "7e1be179-8c9d-4bbb-a224-f4bd89f3a664",
   "prediction": { "...": "same fields as /predict" },
   "explanation": {
-    "expected_value": -2.729926347732544,
+    "expected_value": 2.619199275970459,
     "feature_names": ["V1", "V2", "V3", "..."],
-    "shap_values": [0.0793, 0.2681, -0.9512, "..."]
+    "shap_values": [0.0291, 0.1401, -1.5586, "..."]
   },
   "top_features": [
-    {"feature": "V14", "value": -0.3112, "shap_value": -2.0755, "importance": 2.0755},
-    {"feature": "V10", "value": 0.0908, "shap_value": -0.9601, "importance": 0.9601},
-    {"feature": "V3",  "value": 2.5363,  "shap_value": -0.9512, "importance": 0.9512}
+    {"feature": "V14", "value": -0.3112, "shap_value": -2.4838, "importance": 2.4838},
+    {"feature": "V3",  "value": 2.5363,  "shap_value": -1.5586, "importance": 1.5586},
+    {"feature": "V27", "value": 0.1336,  "shap_value": -1.1402, "importance": 1.1402}
   ]
 }
 ```
 
-SHAP values are in **log-odds**: `expected_value` plus the sum of all `shap_values` gives the model's raw score for this transaction. Positive values push towards fraud, negative values towards legitimate. Here `V14`, `V10` and `V3` all push this transaction towards "legitimate".
+SHAP values are in **log-odds** of the model's **raw (uncalibrated) score**: `sigmoid(expected_value + sum(shap_values))` is the raw score, and `fraud_probability` is that score after Platt calibration. Positive values push towards fraud, negative values towards legitimate. Here `V14`, `V3` and `V27` all push this transaction towards "legitimate".
+
+`expected_value` is the explainer's baseline. Because of the heavy fraud weighting used in training, it is **not** the average prediction (average transactions sit near -12 log-odds), so compare features with each other rather than with the baseline.
 
 ## Health
 
 ```json
 GET /health/        → 200 {"status": "healthy", "service": "fraud-detection-api", "version": "2.0.0", "timestamp": ...}
-GET /health/ready   → 200 {"ready": true, "model_version": "v2.0", "timestamp": ...}
+GET /health/ready   → 200 {"ready": true, "model_version": "v2.1", "timestamp": ...}
                     → 503 {"ready": false, "model_version": null, ...}   when no model is loaded
 ```
 

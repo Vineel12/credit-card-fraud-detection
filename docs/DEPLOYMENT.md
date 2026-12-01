@@ -3,7 +3,7 @@
 Three ways to run the API, from simplest to production-like. All of them need a trained model first:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.train      # about 15 s; writes models/model_v2.0.json + metadata
+.\.venv\Scripts\python.exe -m src.train      # about 15 s; writes models/model_v2.1.json + metadata
 ```
 
 ## 1. Local Python

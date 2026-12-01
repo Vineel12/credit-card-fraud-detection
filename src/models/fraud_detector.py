@@ -14,6 +14,7 @@ from sklearn.model_selection import train_test_split
 
 from ..monitoring.drift import build_reference
 from ..utils.config import Config
+from .calibration import apply_calibrator, calibration_summary, fit_calibrator
 from .evaluation import choose_threshold, evaluate, summarize_probabilities
 from .features import DEFAULT_FEATURES, LEGACY_FEATURES, build_features
 
@@ -31,21 +32,28 @@ TRAINING_CONFIG_FIELDS = (
     "random_state",
 )
 
-# XGBoost settings. Early stopping watches PR-AUC on the validation split with
-# enough patience for a small learning rate (the old setup stopped after ~10
-# trees, which squeezed all probabilities into a narrow band).
+# XGBoost settings, tuned with Optuna in plan item 2.8 (model v2.1; see
+# reports/tuning/xgb_tuning.md). Early stopping watches PR-AUC on the validation
+# split. v2.0 used: learning_rate 0.05, max_depth 6, subsample/colsample 0.8,
+# no extra regularisation, scale_pos_weight sqrt(ratio) ~ 24.
 DEFAULT_XGB_PARAMS: Dict[str, Any] = {
     "objective": "binary:logistic",
     "tree_method": "hist",
-    "n_estimators": 2000,
-    "learning_rate": 0.05,
-    "max_depth": 6,
-    "subsample": 0.8,
-    "colsample_bytree": 0.8,
+    "n_estimators": 3000,
+    "learning_rate": 0.06289642614105269,
+    "max_depth": 5,
+    "min_child_weight": 0.6696145919186627,
+    "subsample": 0.701205601236925,
+    "colsample_bytree": 0.8658083624952133,
+    "gamma": 0.06700719470634398,
+    "reg_lambda": 2.0642849718155034,
+    "reg_alpha": 0.012324348615969403,
     "eval_metric": "aucpr",
     "early_stopping_rounds": 100,
     "n_jobs": -1,
 }
+# Tuned class weight (about ratio ** 0.7 for this dataset's 1:578 imbalance)
+TUNED_SCALE_POS_WEIGHT = 84.17835497521904
 
 PathLike = str | Path
 
@@ -69,6 +77,8 @@ class FraudDetector:
         self.training_metrics: Dict[str, Any] = {}
         # Training-time feature/score distributions for drift monitoring
         self.drift_reference: Dict[str, Any] | None = None
+        # Maps raw model scores to calibrated probabilities (None = raw scores)
+        self.calibrator: Dict[str, Any] | None = None
 
         # Decision threshold. FRAUD_THRESHOLD (if set) always wins when a model
         # is loaded; otherwise the value saved with the model is used.
@@ -123,15 +133,18 @@ class FraudDetector:
         df: pd.DataFrame,
         feature_names: List[str] | None = None,
         xgb_params: Dict[str, Any] | None = None,
-        scale_pos_weight: str = "sqrt",
+        scale_pos_weight: str = "tuned",
         threshold_strategy: str = "f1",
         cost_fn: float = 100.0,
         cost_fp: float = 5.0,
+        calibration: str = "none",
     ) -> Dict[str, Any]:
-        """Train, pick the threshold on validation, report on test.
+        """Train, calibrate and pick the threshold on validation, report on test.
 
-        scale_pos_weight: "none" (1.0), "sqrt" (sqrt of the class ratio) or
-        "balanced" (the full class ratio).
+        scale_pos_weight: "tuned" (TUNED_SCALE_POS_WEIGHT), "none" (1.0), "sqrt"
+        (sqrt of the class ratio) or "balanced" (the full class ratio). A numeric `scale_pos_weight` inside
+        `xgb_params` (e.g. from tuning) takes precedence.
+        calibration: "platt", "isotonic" or "none" (see models/calibration.py).
         """
         self.logger.info("Starting model training...")
         target = self.config.target_column
@@ -144,18 +157,30 @@ class FraudDetector:
         X_test, y_test = self.prepare_features(test_df), test_df[target].to_numpy()
 
         ratio = (y_train == 0).sum() / max((y_train == 1).sum(), 1)
-        spw = {"none": 1.0, "sqrt": float(np.sqrt(ratio)), "balanced": float(ratio)}[scale_pos_weight]
-
         params = {**DEFAULT_XGB_PARAMS, **(xgb_params or {})}
+        if "scale_pos_weight" in params:
+            spw = float(params.pop("scale_pos_weight"))
+            scale_pos_weight = "params"
+        else:
+            spw = {
+                "tuned": TUNED_SCALE_POS_WEIGHT,
+                "none": 1.0,
+                "sqrt": float(np.sqrt(ratio)),
+                "balanced": float(ratio),
+            }[scale_pos_weight]
+
         self.model = xgb.XGBClassifier(scale_pos_weight=spw, random_state=self.config.random_state, **params)
         self.model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
 
-        # Threshold from validation only
-        p_val = self.model.predict_proba(X_val)[:, 1]
+        # Calibration and threshold from validation only
+        raw_val = self.model.predict_proba(X_val)[:, 1]
+        self.calibrator = fit_calibrator(raw_val, y_val, calibration)
+        p_val = apply_calibrator(self.calibrator, raw_val)
         self.threshold = choose_threshold(y_val, p_val, threshold_strategy, cost_fn, cost_fp)
 
         # Final, one-time evaluation on the untouched test split
-        p_test = self.model.predict_proba(X_test)[:, 1]
+        raw_test = self.model.predict_proba(X_test)[:, 1]
+        p_test = apply_calibrator(self.calibrator, raw_test)
         self.training_metrics = {
             "validation": evaluate(y_val, p_val, self.threshold, cost_fn, cost_fp),
             "test": evaluate(y_test, p_test, self.threshold, cost_fn, cost_fp),
@@ -164,7 +189,12 @@ class FraudDetector:
             "scale_pos_weight": {"strategy": scale_pos_weight, "value": spw},
             "threshold_strategy": threshold_strategy,
             "costs": {"missed_fraud": cost_fn, "false_alarm": cost_fp},
-            "xgb_params": params,
+            "xgb_params": {**params, "scale_pos_weight": spw},
+            "calibration": {
+                "method": calibration,
+                "test_uncalibrated": calibration_summary(y_test, raw_test),
+                "test_calibrated": calibration_summary(y_test, p_test),
+            },
             "split_sizes": {"train": len(train_df), "validation": len(val_df), "test": len(test_df)},
         }
         self.drift_reference = build_reference(self.raw_feature_values(train_df), self.feature_names, p_val)
@@ -187,7 +217,8 @@ class FraudDetector:
             raise ValueError("Model must be trained before making predictions")
 
         X = self.prepare_features(df)
-        fraud_probabilities = self._require_model().predict_proba(X)[:, 1]
+        raw_scores = self._require_model().predict_proba(X)[:, 1]
+        fraud_probabilities = apply_calibrator(self.calibrator, raw_scores)
         fraud_predictions = (fraud_probabilities >= self.threshold).astype(int)
 
         return {
@@ -257,6 +288,7 @@ class FraudDetector:
             "feature_names": self.feature_names,
             "fraud_threshold": self.threshold,
             "training_metrics": self.training_metrics,
+            "calibration": self.calibrator,
             "drift_reference": self.drift_reference,
             "training_config": {field: getattr(self.config, field) for field in TRAINING_CONFIG_FIELDS},
         }
@@ -298,6 +330,7 @@ class FraudDetector:
 
         self.training_metrics = metadata.get("training_metrics", {})
         self.drift_reference = metadata.get("drift_reference")
+        self.calibrator = metadata.get("calibration")
         self._resolve_threshold(metadata)
         self._setup_explainer()
         self.is_trained = True

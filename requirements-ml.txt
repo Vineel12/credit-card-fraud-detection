@@ -1,0 +1,7 @@
+# Optional: model experiments (scripts/compare_models.py, scripts/tune_xgboost.py)
+# and experiment tracking (python -m src.train --mlflow). Not needed by the API.
+-r requirements-dev.txt
+lightgbm>=4.5
+catboost>=1.2.7
+optuna>=4.0
+mlflow>=2.17

@@ -1,7 +1,7 @@
 """Typed application settings, loaded from environment variables and `.env`.
 
 Every field can be set with an environment variable of the same name in
-upper case, e.g. ``MODEL_VERSION=v2.0`` or ``CORS_ORIGINS=https://a.com,https://b.com``.
+upper case, e.g. ``MODEL_VERSION=v2.1`` or ``CORS_ORIGINS=https://a.com,https://b.com``.
 """
 
 from pathlib import Path
@@ -50,7 +50,7 @@ class Config(BaseSettings):
 
     # Model
     model_name: str = "xgboost_fraud_detector"
-    model_version: str = "v2.0"
+    model_version: str = "v2.1"
     random_state: int = 42
     test_size: float = Field(default=0.2, gt=0, lt=1)
     val_size: float = Field(default=0.2, gt=0, lt=1, description="Early stopping + threshold choice")

@@ -80,12 +80,12 @@
 - [x] **2.4 Use metrics that suit imbalanced data.** Accuracy (99.5%) means nothing at 0.17% fraud. Report **PR-AUC (average precision)**, recall at a fixed precision, the confusion matrix, and a cost-based metric (cost of a missed fraud vs. a false alarm).
 - [x] **2.5 Save the threshold with the model.** Pick it on validation, either by maximum F1 or by business cost, and store it in the metadata. The API should then use the model's own threshold.
 - [x] **2.6 Fix or drop the `Time` feature.** It means "seconds since the first transaction in the dataset", which has no meaning for a live transaction. Either drop it or turn it into `hour_of_day`. Also add `log(Amount)`.
-- [ ] **2.7 Compare against baselines.** Try logistic regression, random forest, LightGBM and CatBoost with stratified K-fold cross-validation, and log the results in a table.
-- [ ] **2.8 Tune hyperparameters** with Optuna on the validation PR-AUC.
-- [ ] **2.9 Calibrate probabilities** (isotonic or Platt), so that "fraud_probability = 0.7" really means about 70%.
+- [x] **2.7 Compare against baselines.** Try logistic regression, random forest, LightGBM and CatBoost with stratified K-fold cross-validation, and log the results in a table.
+- [x] **2.8 Tune hyperparameters** with Optuna on the validation PR-AUC.
+- [x] **2.9 Calibrate probabilities** (isotonic or Platt), so that "fraud_probability = 0.7" really means about 70%.
 - [x] **2.10 Save the model safely.** Use XGBoost's own `save_model("model.json")` instead of pickle (loading a pickle can run arbitrary code). Rebuild the SHAP explainer at load time instead of pickling it.
 - [x] **2.11 Add a single training CLI** (`python -m src.train --data ... --version v1.1`) that replaces `train_model_script.py` and `tune_threshold.py`, writes versioned artifacts and a metrics report, and can be repeated with the same result (fixed seeds).
-- [ ] **2.12 Optional: experiment tracking** with MLflow, to log parameters, metrics and artifacts for each run.
+- [x] **2.12 Optional: experiment tracking** with MLflow, to log parameters, metrics and artifacts for each run.
 
 ### Phase 2 results, part 1 (done 2026-12-01): 2.1–2.6, 2.10, 2.11
 
@@ -103,7 +103,27 @@
 - **Tests: 39 passed.** New tests cover the split, metrics, threshold strategies, native round-trip with identical predictions, explanation values, legacy v1.0 loading and a missing model.
 - Note: `stress_test_model.py` samples from the full dataset, including training rows, so its "100%" is a demo, not an evaluation.
 
-**Still open in Phase 2:** 2.7 baselines, 2.8 Optuna tuning, 2.9 calibration, 2.12 MLflow (suggested-order step 5).
+### Phase 2 results, part 2 (done 2026-12-01): 2.7–2.9, 2.12 → model v2.1
+
+- **Environment note:** partway through, Windows **Smart App Control** (state: on/enforce) started blocking compiled packages in `.venv`: pandas' `hashtable`, mypy's `fscache` and others, all unchanged files that had loaded earlier (Code Integrity events 3033/3077). It is a machine security setting, so it was left as is. The work continued in a new **development container**, `Dockerfile.dev` (Python 3.13 with requirements-ml), with the project mounted at `/work`. The README documents this route.
+- **2.7 Model comparison** ([report](reports/model_comparison.md), `scripts/compare_models.py`), 5-fold CV on train + validation with the test split unused. XGBoost **0.855** PR-AUC beat LightGBM 0.850, random forest 0.844, CatBoost 0.822 and logistic regression 0.737, and won every fold except one against random forest.
+  - LightGBM first scored 0.64, and then 0.51. Two causes: early stopping fired on log loss as well as PR-AUC (stopping after 1 tree), and its default settings with class weighting collapsed (validation PR-AUC 0.13). Both were fixed for a fair comparison. The report documents this.
+- **2.8 Tuning** ([report](reports/tuning/xgb_tuning.md), `scripts/tune_xgboost.py`): 40 Optuna trials on validation (0.8325 → 0.8353), then a 5-fold CV check the search never saw: **+0.0012, better in 4 of 5 folds**. That meets the adoption rule set before running it, but the gain is **within noise**. The main finding is that the v2.0 settings were already near-optimal. The tuned values are now the code defaults (`DEFAULT_XGB_PARAMS`, `--scale-pos-weight tuned`), so a plain `python -m src.train` reproduces v2.1 exactly (verified: identical report).
+- **2.9 Calibration** (`src/models/calibration.py`, [report](reports/calibration_comparison.md)): Platt scaling and isotonic regression are fitted on validation and stored as JSON in the metadata. Chosen by halving validation 10 times: **Platt** (held-out log loss 0.00294, against 0.00353 raw; isotonic was worse than raw at 0.00429). Platt is now the default `--calibration`. Ranking and PR-AUC are unchanged; the threshold is chosen on calibrated probabilities.
+- **2.12 MLflow:** `python -m src.train --mlflow` logs parameters, validation and test metrics, and the model, metadata and report as artifacts. Verified with a real run (22 params, `test_pr_auc` 0.8789, 3 artifacts) plus a test using a temporary SQLite store. `mlruns/` and `mlflow.db` are gitignored. The optional libraries are in `requirements-ml.txt`.
+- **Model v2.1 is the new default** (`MODEL_VERSION=v2.1`; v2.0 is still loadable). Test split, viewed once after every choice above was fixed:
+
+  | | v2.0 | **v2.1** |
+  |---|---|---|
+  | PR-AUC | 0.881 | 0.879 (same within noise) |
+  | Precision / recall | 0.952 / 0.808 | 0.902 / 0.838 |
+  | Caught / false alarms / missed | 80 / 4 / 19 | 83 / 9 / 16 |
+  | Calibrated probabilities | no | **yes**: the 50–100% band predicts 95.5% and observes 95.3% |
+
+- **Found and documented:** SHAP explains the *raw* score, and the served probability is `platt(raw)`; both relationships were checked numerically. The explainer's `expected_value` (+2.62) is not the average prediction (about -12.5 log-odds), because tree statistics are skewed by the fraud weighting. Contributions are exact, but the baseline shouldn't be read as "a typical transaction". A follow-up would be an explainer built on background data.
+- **Docs updated for v2.1:** model card (rewritten: how the model was chosen, v2.0 vs v2.1, calibration table), README, API examples recaptured from the v2.1 container, beginners guide, EDA SHAP chart, presentations, configuration, Terraform default.
+- New `scripts/benchmark_api.py`: server time is unchanged at about 4.6 ms per prediction.
+- **Tests: 137 passed** in the dev container (calibration, tuned `scale_pos_weight`, `--params`/`--calibration`/`--mlflow` CLI). Ruff and mypy are clean.
 
 ## Phase 3 — API and code quality
 
