@@ -192,7 +192,7 @@
   - **Secrets and IAM:** the API key is generated into Secrets Manager. IAM is least privilege: the task role has no permissions.
   - **Logs:** the audit log goes to CloudWatch (stdout), and `FORWARDED_ALLOW_IPS` makes rate limiting see real client IPs.
   - `deployment/aws/deploy.sh` creates ECR, builds and pushes the image tagged with the git SHA, then runs `terraform apply` (which asks before changing anything) and waits for the service to be stable.
-  - ⚠️ **Not validated:** Terraform isn't installed here, so `terraform validate` hasn't run, and nothing has been applied to a real AWS account.
+  - **Validated** with the official `hashicorp/terraform:1.12.2` image: `fmt -check` is clean, `init -backend=false` installed hashicorp/aws 6.74.0 and hashicorp/random 3.9.1 (both signed), and `validate` passed. `.terraform.lock.hcl` is committed so provider versions are pinned. ⚠️ `terraform plan`/`apply` have **not** been run, because they need AWS credentials and an account.
 
 ## Phase 6 — Documentation clean-up
 
