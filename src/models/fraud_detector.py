@@ -1,21 +1,20 @@
 """Fraud Detection Model Module."""
 
-import numpy as np
-import pandas as pd
-from typing import Dict, Any, Tuple, Optional, List
-import joblib
+import json
 import logging
 from pathlib import Path
-import xgboost as xgb
-from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import (
-    accuracy_score, precision_score, recall_score, f1_score,
-    roc_auc_score, confusion_matrix, classification_report
-)
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+import joblib
+import numpy as np
+import pandas as pd
 import shap
+import xgboost as xgb
+from sklearn.model_selection import train_test_split
 
 from ..utils.config import Config
+from .evaluation import choose_threshold, evaluate, summarize_probabilities
+from .features import DEFAULT_FEATURES, LEGACY_FEATURES, build_features
 
 
 # Used when neither FRAUD_THRESHOLD nor the model metadata provide a threshold.
@@ -24,184 +23,222 @@ DEFAULT_FRAUD_THRESHOLD = 0.5
 # Config fields that describe how the model was trained. Only these are
 # written to the metadata file - never secrets, hosts or local paths.
 TRAINING_CONFIG_FIELDS = (
-    "model_name", "model_version", "feature_columns", "target_column",
-    "test_size", "random_state",
+    "model_name", "model_version", "target_column",
+    "test_size", "val_size", "random_state",
 )
+
+# XGBoost settings. Early stopping watches PR-AUC on the validation split with
+# enough patience for a small learning rate (the old setup stopped after ~10
+# trees, which squeezed all probabilities into a narrow band).
+DEFAULT_XGB_PARAMS: Dict[str, Any] = {
+    "objective": "binary:logistic",
+    "tree_method": "hist",
+    "n_estimators": 2000,
+    "learning_rate": 0.05,
+    "max_depth": 6,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "eval_metric": "aucpr",
+    "early_stopping_rounds": 100,
+    "n_jobs": -1,
+}
+
+PathLike = Union[str, Path]
 
 
 class FraudDetector:
-    """Advanced fraud detection model with XGBoost and SHAP explainability."""
-    
+    """Fraud detection model with XGBoost and SHAP explainability."""
+
     def __init__(self, config: Config):
-        """Initialize the fraud detector."""
         self.config = config
         self.logger = logging.getLogger(__name__)
-        
+
         # Model components
-        self.model = None
-        self.scaler = None
+        self.model: Optional[xgb.XGBClassifier] = None
+        self.scaler = None  # only used by legacy (v1.0) models
         self.explainer = None
-        self.feature_names = None
-        
+        self.feature_names: Optional[List[str]] = None
+
         # Model metadata
         self.is_trained = False
         self.model_version = config.model_version
-        self.training_metrics = {}
+        self.training_metrics: Dict[str, Any] = {}
 
-        # Decision threshold. FRAUD_THRESHOLD (if set) always wins; otherwise
-        # the value saved with the model is used once it is loaded.
+        # Decision threshold. FRAUD_THRESHOLD (if set) always wins when a model
+        # is loaded; otherwise the value saved with the model is used.
         self.threshold = (
             config.fraud_threshold
             if config.fraud_threshold is not None
             else DEFAULT_FRAUD_THRESHOLD
         )
-        
-    def prepare_features(self, df: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray]:
-        """Prepare features for training or prediction."""
-        # Extract features and target
-        X = df[self.config.feature_columns].copy()
-        y = df[self.config.target_column].values if self.config.target_column in df.columns else None
-        
-        # Store feature names
-        self.feature_names = X.columns.tolist()
-        
-        # Scale features
-        if self.scaler is None:
-            self.scaler = StandardScaler()
-            X_scaled = self.scaler.fit_transform(X)
-        else:
-            X_scaled = self.scaler.transform(X)
-        
-        return X_scaled, y
-    
-    def train(self, df: pd.DataFrame) -> Dict[str, Any]:
-        """Train the fraud detection model."""
-        self.logger.info("Starting model training...")
-        
-        # Prepare data
-        X, y = self.prepare_features(df)
-        
-        # Split data
-        X_train, X_test, y_train, y_test = train_test_split(
-            X, y, test_size=self.config.test_size, 
-            random_state=self.config.random_state, stratify=y
-        )
-        
-        # Configure XGBoost for imbalanced data
-        scale_pos_weight = len(y_train[y_train == 0]) / len(y_train[y_train == 1])
-        
-        # Initialize and train model
-        self.model = xgb.XGBClassifier(
-            objective='binary:logistic',
-            n_estimators=100,
-            max_depth=6,
-            learning_rate=0.1,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            scale_pos_weight=scale_pos_weight,
+
+    # ------------------------------------------------------------------ data
+
+    def prepare_features(self, df: pd.DataFrame) -> np.ndarray:
+        """Turn raw transactions into the model's input matrix.
+
+        Never fits anything: the feature list (and, for legacy models, the
+        scaler) come from training.
+        """
+        feature_names = self.feature_names or DEFAULT_FEATURES
+        X = build_features(df)[feature_names]
+        if self.scaler is not None:
+            return self.scaler.transform(X)
+        return X.to_numpy(dtype=float)
+
+    def split_data(self, df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Stratified train / validation / test split.
+
+        Validation is used for early stopping and choosing the threshold.
+        Test is used exactly once, for the final report.
+        """
+        target = self.config.target_column
+        holdout = self.config.val_size + self.config.test_size
+        train_df, rest_df = train_test_split(
+            df, test_size=holdout, stratify=df[target],
             random_state=self.config.random_state,
-            eval_metric='auc',
-            early_stopping_rounds=10,
-            verbose=False
         )
-        
-        # Train with validation
-        self.model.fit(
-            X_train, y_train,
-            eval_set=[(X_test, y_test)],
-            verbose=False
+        val_df, test_df = train_test_split(
+            rest_df, test_size=self.config.test_size / holdout, stratify=rest_df[target],
+            random_state=self.config.random_state,
         )
-        
-        # Evaluate model
-        metrics = self._evaluate_model(X_test, y_test)
-        self.training_metrics = metrics
+        return train_df, val_df, test_df
+
+    # -------------------------------------------------------------- training
+
+    def train(
+        self,
+        df: pd.DataFrame,
+        feature_names: Optional[List[str]] = None,
+        xgb_params: Optional[Dict[str, Any]] = None,
+        scale_pos_weight: str = "sqrt",
+        threshold_strategy: str = "f1",
+        cost_fn: float = 100.0,
+        cost_fp: float = 5.0,
+    ) -> Dict[str, Any]:
+        """Train, pick the threshold on validation, report on test.
+
+        scale_pos_weight: "none" (1.0), "sqrt" (sqrt of the class ratio) or
+        "balanced" (the full class ratio).
+        """
+        self.logger.info("Starting model training...")
+        target = self.config.target_column
+        self.feature_names = list(feature_names or DEFAULT_FEATURES)
+        self.scaler = None
+
+        train_df, val_df, test_df = self.split_data(df)
+        X_train, y_train = self.prepare_features(train_df), train_df[target].to_numpy()
+        X_val, y_val = self.prepare_features(val_df), val_df[target].to_numpy()
+        X_test, y_test = self.prepare_features(test_df), test_df[target].to_numpy()
+
+        ratio = (y_train == 0).sum() / max((y_train == 1).sum(), 1)
+        spw = {"none": 1.0, "sqrt": float(np.sqrt(ratio)), "balanced": float(ratio)}[scale_pos_weight]
+
+        params = {**DEFAULT_XGB_PARAMS, **(xgb_params or {})}
+        self.model = xgb.XGBClassifier(
+            scale_pos_weight=spw, random_state=self.config.random_state, **params
+        )
+        self.model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
+
+        # Threshold from validation only
+        p_val = self.model.predict_proba(X_val)[:, 1]
+        self.threshold = choose_threshold(y_val, p_val, threshold_strategy, cost_fn, cost_fp)
+
+        # Final, one-time evaluation on the untouched test split
+        p_test = self.model.predict_proba(X_test)[:, 1]
+        self.training_metrics = {
+            "validation": evaluate(y_val, p_val, self.threshold, cost_fn, cost_fp),
+            "test": evaluate(y_test, p_test, self.threshold, cost_fn, cost_fp),
+            "test_probability_range": summarize_probabilities(p_test),
+            "best_iteration": int(self.model.best_iteration),
+            "scale_pos_weight": {"strategy": scale_pos_weight, "value": spw},
+            "threshold_strategy": threshold_strategy,
+            "costs": {"missed_fraud": cost_fn, "false_alarm": cost_fp},
+            "xgb_params": params,
+            "split_sizes": {"train": len(train_df), "validation": len(val_df), "test": len(test_df)},
+        }
         self.is_trained = True
-        
-        # Initialize SHAP explainer
-        self._setup_explainer(X_train)
-        
-        self.logger.info(f"Model training completed. AUC: {metrics['auc']:.4f}")
-        return metrics
-    
+        self._setup_explainer()
+
+        test = self.training_metrics["test"]
+        self.logger.info(
+            f"Training completed. best_iteration={self.model.best_iteration}, "
+            f"threshold={self.threshold:.4f}, test PR-AUC={test['pr_auc']:.4f}, "
+            f"precision={test['precision']:.4f}, recall={test['recall']:.4f}"
+        )
+        return self.training_metrics
+
+    # ------------------------------------------------------------ prediction
+
     def predict(self, df: pd.DataFrame) -> Dict[str, Any]:
         """Predict fraud probability for transactions."""
         if not self.is_trained:
             raise ValueError("Model must be trained before making predictions")
-        
-        # Prepare features
-        X, _ = self.prepare_features(df)
-        
-        # Get predictions
+
+        X = self.prepare_features(df)
         fraud_probabilities = self.model.predict_proba(X)[:, 1]
         fraud_predictions = (fraud_probabilities >= self.threshold).astype(int)
-        
-        results = {
+
+        return {
             'predictions': fraud_predictions.tolist(),
             'probabilities': fraud_probabilities.tolist(),
             'threshold': self.threshold,
-            'model_version': self.model_version
+            'model_version': self.model_version,
         }
-        
-        return results
-    
-    def explain_prediction(self, df: pd.DataFrame, num_features: int = 5) -> Dict[str, Any]:
-        """Generate SHAP explanations for predictions."""
+
+    def explain_prediction(self, df: pd.DataFrame, num_features: int = 5) -> List[Dict[str, Any]]:
+        """SHAP explanation per row, with the top features by |SHAP value|."""
         if not self.is_trained or self.explainer is None:
             raise ValueError("Model and explainer must be initialized")
-        
-        # Prepare features
-        X, _ = self.prepare_features(df)
-        
-        # Generate SHAP values
+
+        X = self.prepare_features(df)
+        raw_values = build_features(df)[self.feature_names].to_numpy(dtype=float)
         shap_values = self.explainer.shap_values(X)
-        
-        # Get top features for each prediction
+
         explanations = []
         for i in range(len(X)):
-            # Get feature importance for this prediction
-            feature_importance = list(zip(self.feature_names, shap_values[i]))
-            feature_importance.sort(key=lambda x: abs(x[1]), reverse=True)
-            
+            order = np.argsort(-np.abs(shap_values[i]))[:num_features]
             explanations.append({
-                'top_features': feature_importance[:num_features],
+                'top_features': [
+                    {
+                        'feature': self.feature_names[j],
+                        'value': float(raw_values[i, j]),
+                        'shap_value': float(shap_values[i, j]),
+                    }
+                    for j in order
+                ],
                 'shap_values': shap_values[i].tolist(),
-                'expected_value': float(self.explainer.expected_value)
+                'expected_value': float(np.ravel(self.explainer.expected_value)[0]),
             })
-        
         return explanations
-    
+
     def get_feature_importance(self) -> List[Tuple[str, float]]:
         """Get feature importance from the trained model."""
         if not self.is_trained:
             raise ValueError("Model must be trained to get feature importance")
-        
-        importance = self.model.feature_importances_
-        feature_importance = list(zip(self.feature_names, importance))
-        feature_importance.sort(key=lambda x: x[1], reverse=True)
-        
-        return feature_importance
-    
-    def save_model(self, model_dir: Optional[str] = None) -> None:
-        """Save the trained model and components."""
+
+        importance = list(zip(self.feature_names, self.model.feature_importances_.tolist()))
+        importance.sort(key=lambda x: x[1], reverse=True)
+        return importance
+
+    # ------------------------------------------------------ saving / loading
+
+    def save_model(self, model_dir: Optional[PathLike] = None) -> None:
+        """Save the model in XGBoost's native JSON format plus metadata.
+
+        No pickles: they can execute code when loaded and break across
+        library versions. The SHAP explainer is rebuilt at load time.
+        """
         if not self.is_trained:
             raise ValueError("Model must be trained before saving")
-        
-        if model_dir is None:
-            model_dir = self.config.models_dir
-        else:
-            model_dir = Path(model_dir)
-        
-        model_dir.mkdir(exist_ok=True)
-        
-        # Save model components
-        joblib.dump(self.model, model_dir / f"model_{self.model_version}.joblib")
-        joblib.dump(self.scaler, model_dir / f"scaler_{self.model_version}.joblib")
-        
-        if self.explainer is not None:
-            joblib.dump(self.explainer, model_dir / f"explainer_{self.model_version}.joblib")
-        
-        # Save metadata (no secrets: only training-relevant settings)
+
+        model_dir = Path(model_dir) if model_dir is not None else self.config.models_dir
+        model_dir.mkdir(parents=True, exist_ok=True)
+
+        self.model.save_model(model_dir / f"model_{self.model_version}.json")
+
         metadata = {
+            'format': 'xgboost-json',
             'model_version': self.model_version,
             'feature_names': self.feature_names,
             'fraud_threshold': self.threshold,
@@ -210,55 +247,50 @@ class FraudDetector:
                 field: getattr(self.config, field) for field in TRAINING_CONFIG_FIELDS
             },
         }
-        
         with open(model_dir / f"metadata_{self.model_version}.json", 'w') as f:
-            import json
             json.dump(metadata, f, indent=2, default=str)
-        
+
         self.logger.info(f"Model saved to {model_dir}")
-    
-    def load_model(self, model_dir: Optional[str] = None) -> None:
-        """Load a trained model and components."""
-        if model_dir is None:
-            model_dir = self.config.models_dir
+
+    def load_model(self, model_dir: Optional[PathLike] = None) -> None:
+        """Load a model saved by save_model, or a legacy v1.0 joblib model."""
+        model_dir = Path(model_dir) if model_dir is not None else self.config.models_dir
+        version = self.model_version
+
+        metadata: Dict[str, Any] = {}
+        metadata_path = model_dir / f"metadata_{version}.json"
+        if metadata_path.exists():
+            with open(metadata_path, 'r') as f:
+                metadata = json.load(f)
+
+        native_path = model_dir / f"model_{version}.json"
+        legacy_path = model_dir / f"model_{version}.joblib"
+
+        if native_path.exists():
+            self.model = xgb.XGBClassifier()
+            self.model.load_model(native_path)
+            self.scaler = None
+            self.feature_names = metadata.get('feature_names') or DEFAULT_FEATURES
+        elif legacy_path.exists():
+            # v1.0 models: pickled XGBoost model + StandardScaler.
+            self.logger.warning(
+                f"Loading legacy pickled model {legacy_path.name}. Retrain with "
+                "`python -m src.train` to switch to the native format."
+            )
+            self.model = joblib.load(legacy_path)
+            self.scaler = joblib.load(model_dir / f"scaler_{version}.joblib")
+            self.feature_names = metadata.get('feature_names') or LEGACY_FEATURES
         else:
-            model_dir = Path(model_dir)
-        
-        try:
-            # Load model components
-            self.model = joblib.load(model_dir / f"model_{self.model_version}.joblib")
-            self.scaler = joblib.load(model_dir / f"scaler_{self.model_version}.joblib")
-            
-            explainer_path = model_dir / f"explainer_{self.model_version}.joblib"
-            if explainer_path.exists():
-                try:
-                    self.explainer = joblib.load(explainer_path)
-                except Exception as e:
-                    # Pickled explainers break across shap versions. A
-                    # TreeExplainer can be rebuilt from the model alone.
-                    self.logger.warning(
-                        f"Could not unpickle SHAP explainer ({e!r}); rebuilding it from the model"
-                    )
-                    self._setup_explainer(None)
-            
-            # Load metadata
-            metadata: Dict[str, Any] = {}
-            metadata_path = model_dir / f"metadata_{self.model_version}.json"
-            if metadata_path.exists():
-                with open(metadata_path, 'r') as f:
-                    import json
-                    metadata = json.load(f)
-                    self.feature_names = metadata.get('feature_names', [])
-                    self.training_metrics = metadata.get('training_metrics', {})
-            self._resolve_threshold(metadata)
-            
-            self.is_trained = True
-            self.logger.info(f"Model loaded from {model_dir}")
-            
-        except FileNotFoundError as e:
-            self.logger.error(f"Model files not found: {e}")
-            raise
-    
+            raise FileNotFoundError(f"No model files for version {version!r} in {model_dir}")
+
+        self.training_metrics = metadata.get('training_metrics', {})
+        self._resolve_threshold(metadata)
+        self._setup_explainer()
+        self.is_trained = True
+        self.logger.info(f"Model {version} loaded from {model_dir}")
+
+    # --------------------------------------------------------------- helpers
+
     def _resolve_threshold(self, metadata: Dict[str, Any]) -> None:
         """Pick the decision threshold after loading a model.
 
@@ -279,42 +311,19 @@ class FraudDetector:
             source = "default"
         self.logger.info(f"Using fraud threshold {self.threshold} ({source})")
 
-    def _evaluate_model(self, X_test: np.ndarray, y_test: np.ndarray) -> Dict[str, float]:
-        """Evaluate model performance."""
-        # Get predictions
-        y_pred = self.model.predict(X_test)
-        y_prob = self.model.predict_proba(X_test)[:, 1]
-        
-        # Calculate metrics
-        metrics = {
-            'accuracy': accuracy_score(y_test, y_pred),
-            'precision': precision_score(y_test, y_pred),
-            'recall': recall_score(y_test, y_pred),
-            'f1_score': f1_score(y_test, y_pred),
-            'auc': roc_auc_score(y_test, y_prob)
-        }
-        
-        return metrics
-    
-    def _setup_explainer(self, X_train: Optional[np.ndarray]) -> None:
-        """Setup SHAP explainer for model interpretability.
+    def _setup_explainer(self) -> None:
+        """Build the SHAP TreeExplainer from the model itself.
 
-        With X_train=None the explainer uses the tree's own path statistics
-        (no background data needed), which is how it is rebuilt after loading.
+        Uses the trees' own path statistics, so no background data is needed
+        and nothing has to be pickled.
         """
         try:
-            if X_train is None:
-                self.explainer = shap.TreeExplainer(self.model)
-            else:
-                # Use a sample for faster explainer initialization
-                sample_size = min(100, len(X_train))
-                self.explainer = shap.TreeExplainer(self.model, X_train[:sample_size])
+            self.explainer = shap.TreeExplainer(self.model)
             self.logger.info("SHAP explainer initialized successfully")
-            
         except Exception as e:
             self.logger.warning(f"Failed to initialize SHAP explainer: {e}")
             self.explainer = None
-    
+
     def get_model_info(self) -> Dict[str, Any]:
         """Get model information and metadata."""
         return {
@@ -323,5 +332,5 @@ class FraudDetector:
             'feature_count': len(self.feature_names) if self.feature_names else 0,
             'training_metrics': self.training_metrics,
             'has_explainer': self.explainer is not None,
-            'threshold': self.threshold
+            'threshold': self.threshold,
         }

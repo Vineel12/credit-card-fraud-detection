@@ -264,20 +264,16 @@ async def explain_prediction(
         # Format explanation
         explanation = explanation_result[0]
         top_features = [
-            {
-                "feature": feature,
-                "value": float(transaction.dict()[feature]),
-                "shap_value": float(shap_value),
-                "importance": abs(float(shap_value))
-            }
-            for feature, shap_value in explanation['top_features']
+            {**item, "importance": abs(item["shap_value"])}
+            for item in explanation['top_features']
         ]
-        
+
         response = ExplanationResponse(
             prediction_id=prediction_id,
             prediction=prediction_response,
             explanation={
                 "expected_value": explanation['expected_value'],
+                "feature_names": detector.feature_names,
                 "shap_values": explanation['shap_values']
             },
             top_features=top_features

@@ -74,18 +74,36 @@
 
 ## Phase 2 — ML pipeline correctness and model quality
 
-- [ ] **2.1 Data leakage: the test set picks the model.** `train()` uses the test set as the early-stopping `eval_set` (`fraud_detector.py:92`), and `tune_threshold.py` chooses the threshold on that same test set. The reported metrics are therefore optimistic. Fix: split into **train / validation / test** (e.g. 60/20/20, stratified). Use validation for early stopping and the threshold; touch test only once, for the final report.
-- [ ] **2.2 Scaler leakage and side effects.** `prepare_features` fits the scaler on the *full* dataset before the split. It also silently fits a new scaler at prediction time if none is loaded, and overwrites `feature_names` on every call. XGBoost doesn't need scaling at all, so the simplest fix is to drop the scaler. Otherwise, fit it on train only and wrap everything in an sklearn `Pipeline`.
-- [ ] **2.3 Look into the odd probability range.** The tuning output shows **0 predictions at ≥0.85**, and the simulation shows normal transactions sitting at about 0.20 and fraud at about 0.80. Probabilities this narrow and saturated suggest early stopping cut the model off after very few trees, combined with `scale_pos_weight≈578`. Check `best_iteration`, try `eval_metric="aucpr"`, give early stopping more patience, and compare with/without `scale_pos_weight`.
-- [ ] **2.4 Use metrics that suit imbalanced data.** Accuracy (99.5%) means nothing at 0.17% fraud. Report **PR-AUC (average precision)**, recall at a fixed precision, the confusion matrix, and a cost-based metric (cost of a missed fraud vs. a false alarm).
-- [ ] **2.5 Save the threshold with the model.** Pick it on validation, either by maximum F1 or by business cost, and store it in the metadata. The API should then use the model's own threshold.
-- [ ] **2.6 Fix or drop the `Time` feature.** It means "seconds since the first transaction in the dataset", which has no meaning for a live transaction. Either drop it or turn it into `hour_of_day`. Also add `log(Amount)`.
+- [x] **2.1 Data leakage: the test set picks the model.** `train()` uses the test set as the early-stopping `eval_set` (`fraud_detector.py:92`), and `tune_threshold.py` chooses the threshold on that same test set. The reported metrics are therefore optimistic. Fix: split into **train / validation / test** (e.g. 60/20/20, stratified). Use validation for early stopping and the threshold; touch test only once, for the final report.
+- [x] **2.2 Scaler leakage and side effects.** `prepare_features` fits the scaler on the *full* dataset before the split. It also silently fits a new scaler at prediction time if none is loaded, and overwrites `feature_names` on every call. XGBoost doesn't need scaling at all, so the simplest fix is to drop the scaler. Otherwise, fit it on train only and wrap everything in an sklearn `Pipeline`.
+- [x] **2.3 Look into the odd probability range.** The tuning output shows **0 predictions at ≥0.85**, and the simulation shows normal transactions sitting at about 0.20 and fraud at about 0.80. Probabilities this narrow and saturated suggest early stopping cut the model off after very few trees, combined with `scale_pos_weight≈578`. Check `best_iteration`, try `eval_metric="aucpr"`, give early stopping more patience, and compare with/without `scale_pos_weight`.
+- [x] **2.4 Use metrics that suit imbalanced data.** Accuracy (99.5%) means nothing at 0.17% fraud. Report **PR-AUC (average precision)**, recall at a fixed precision, the confusion matrix, and a cost-based metric (cost of a missed fraud vs. a false alarm).
+- [x] **2.5 Save the threshold with the model.** Pick it on validation, either by maximum F1 or by business cost, and store it in the metadata. The API should then use the model's own threshold.
+- [x] **2.6 Fix or drop the `Time` feature.** It means "seconds since the first transaction in the dataset", which has no meaning for a live transaction. Either drop it or turn it into `hour_of_day`. Also add `log(Amount)`.
 - [ ] **2.7 Compare against baselines.** Try logistic regression, random forest, LightGBM and CatBoost with stratified K-fold cross-validation, and log the results in a table.
 - [ ] **2.8 Tune hyperparameters** with Optuna on the validation PR-AUC.
 - [ ] **2.9 Calibrate probabilities** (isotonic or Platt), so that "fraud_probability = 0.7" really means about 70%.
-- [ ] **2.10 Save the model safely.** Use XGBoost's own `save_model("model.json")` instead of pickle (loading a pickle can run arbitrary code). Rebuild the SHAP explainer at load time instead of pickling it.
-- [ ] **2.11 Add a single training CLI** (`python -m src.train --data ... --version v1.1`) that replaces `train_model_script.py` and `tune_threshold.py`, writes versioned artifacts and a metrics report, and can be repeated with the same result (fixed seeds).
+- [x] **2.10 Save the model safely.** Use XGBoost's own `save_model("model.json")` instead of pickle (loading a pickle can run arbitrary code). Rebuild the SHAP explainer at load time instead of pickling it.
+- [x] **2.11 Add a single training CLI** (`python -m src.train --data ... --version v1.1`) that replaces `train_model_script.py` and `tune_threshold.py`, writes versioned artifacts and a metrics report, and can be repeated with the same result (fixed seeds).
 - [ ] **2.12 Optional: experiment tracking** with MLflow, to log parameters, metrics and artifacts for each run.
+
+### Phase 2 results, part 1 (done 2026-12-01): 2.1–2.6, 2.10, 2.11
+
+- **Experiment first** (`scripts/experiment_training_setup.py`, results in [reports/phase2_experiment.md](reports/phase2_experiment.md), validation split only). The old early-stopping setup was the main problem: with the same data and features, PR-AUC was **0.688 with the old setup vs 0.830 with the new one**.
+- **2.1** Stratified 60/20/20 train/validation/test split (`VAL_SIZE`, `TEST_SIZE`). Early stopping and the threshold use validation. Test is used once, for the report.
+- **2.2** The scaler is gone for new models (XGBoost doesn't need it). `prepare_features` never fits anything and doesn't change `feature_names`.
+- **2.3** Root cause confirmed: `eval_metric="auc"` with patience 10 stopped at about 10–30 trees. Now: `aucpr`, learning rate 0.05, patience 100, giving best_iteration 705. `scale_pos_weight` = sqrt(class ratio) ≈ 24. Probabilities now cover the full 0–1 range.
+- **2.4** New `src/models/evaluation.py` reports PR-AUC, ROC-AUC, precision/recall/F1, recall at precision ≥ 0.9, the confusion matrix and a cost metric for both validation and test.
+- **2.5** The threshold is chosen on validation, by maximum F1 (default) or minimum cost (`--threshold-strategy cost --cost-fn --cost-fp`), and saved in the metadata.
+- **2.6** `Time` is dropped. Keeping it, or adding `hour_of_day`, changed PR-AUC by less than 0.01, which is noise. `log(Amount)` was not added, because tree models are unaffected by monotonic transforms. The API still accepts `Time` but ignores it.
+- **2.10** Models are saved as XGBoost JSON (`model_<v>.json`). No pickles. The SHAP explainer is rebuilt from the model at load time. Legacy `v1.0` joblib models still load, with a warning.
+- **2.11** `python -m src.train` replaces `train_model_script.py` and `tune_threshold.py` (both deleted). It has a fixed seed, versioned artifacts, and writes `reports/training_report_<v>.md`.
+- **New default model `v2.0`** ([report](reports/training_report_v2.0.md)), on the untouched test split: **PR-AUC 0.881, ROC-AUC 0.975, precision 0.952, recall 0.808, F1 0.874** at threshold 0.774, with 80 frauds caught, 4 false alarms and 19 missed. For comparison, v1.0 reported precision 0.235 and recall 0.857 at 0.5, and around 0.82 / 0.74 at its tuned 0.80 threshold, which was measured with leakage.
+- `/explain` now returns the feature values from the model's own feature list, so it works for any feature set.
+- **Tests: 39 passed.** New tests cover the split, metrics, threshold strategies, native round-trip with identical predictions, explanation values, legacy v1.0 loading and a missing model.
+- Note: `stress_test_model.py` samples from the full dataset, including training rows, so its "100%" is a demo, not an evaluation.
+
+**Still open in Phase 2:** 2.7 baselines, 2.8 Optuna tuning, 2.9 calibration, 2.12 MLflow (suggested-order step 5).
 
 ## Phase 3 — API and code quality
 

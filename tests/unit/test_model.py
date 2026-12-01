@@ -1,9 +1,14 @@
 import json
 
+import joblib
 import numpy as np
 import pandas as pd
 import pytest
+import xgboost as xgb
+from sklearn.preprocessing import StandardScaler
 
+from src.models.evaluation import choose_threshold, evaluate
+from src.models.features import DEFAULT_FEATURES, LEGACY_FEATURES
 from src.models.fraud_detector import DEFAULT_FRAUD_THRESHOLD, FraudDetector
 
 
@@ -14,11 +19,62 @@ def test_fraud_detector_initialization(test_config):
     assert detector.threshold == DEFAULT_FRAUD_THRESHOLD
 
 
-def test_prepare_features(mock_fraud_detector):
+def test_prepare_features_uses_default_features(mock_fraud_detector):
     data = {col: np.random.rand(5) for col in mock_fraud_detector.config.feature_columns}
-    X, y = mock_fraud_detector.prepare_features(pd.DataFrame(data))
-    assert X.shape == (5, 30)
-    assert y is None
+    X = mock_fraud_detector.prepare_features(pd.DataFrame(data))
+    assert X.shape == (5, len(DEFAULT_FEATURES))
+    assert "Time" not in DEFAULT_FEATURES
+
+
+def test_prepare_features_never_fits_or_mutates(trained_detector, synthetic_df):
+    names_before = list(trained_detector.feature_names)
+    trained_detector.prepare_features(synthetic_df.head(1))
+    assert trained_detector.feature_names == names_before
+    assert trained_detector.scaler is None
+
+
+# --- Training --------------------------------------------------------------
+
+def test_split_is_stratified_and_disjoint(test_config, synthetic_df):
+    train, val, test = FraudDetector(test_config).split_data(synthetic_df)
+    assert len(train) + len(val) + len(test) == len(synthetic_df)
+    assert not (set(train.index) & set(val.index) or set(train.index) & set(test.index)
+                or set(val.index) & set(test.index))
+    overall = synthetic_df["Class"].mean()
+    for part in (train, val, test):
+        assert abs(part["Class"].mean() - overall) < 0.01
+
+
+def test_training_reports_validation_and_test(trained_detector):
+    metrics = trained_detector.training_metrics
+    for split in ("validation", "test"):
+        assert {"pr_auc", "roc_auc", "precision", "recall", "confusion_matrix"} <= metrics[split].keys()
+    # threshold is chosen on validation and stored on the detector
+    assert metrics["validation"]["threshold"] == trained_detector.threshold
+    assert metrics["best_iteration"] > 0
+    assert metrics["test"]["pr_auc"] > 0.9  # synthetic data is easy to separate
+
+
+def test_choose_threshold_f1_and_cost():
+    # one legitimate transaction (0.8) scores between the two frauds (0.7, 0.9)
+    y = np.array([0, 0, 0, 0, 1, 1])
+    p = np.array([0.1, 0.2, 0.3, 0.8, 0.7, 0.9])
+    assert choose_threshold(y, p, "f1") == pytest.approx(0.7)
+    # missed fraud expensive -> catch both frauds and accept the false alarm
+    assert choose_threshold(y, p, "cost", cost_fn=100, cost_fp=1) == pytest.approx(0.7)
+    # false alarm expensive -> be stricter and only flag the 0.9 fraud
+    assert choose_threshold(y, p, "cost", cost_fn=1, cost_fp=100) == pytest.approx(0.9)
+    with pytest.raises(ValueError):
+        choose_threshold(y, p, "magic")
+
+
+def test_evaluate_confusion_matrix():
+    y = np.array([0, 0, 1, 1])
+    p = np.array([0.1, 0.8, 0.9, 0.2])
+    m = evaluate(y, p, threshold=0.5, cost_fn=10, cost_fp=1)
+    assert m["confusion_matrix"] == {"tn": 1, "fp": 1, "fn": 1, "tp": 1}
+    assert m["precision"] == 0.5 and m["recall"] == 0.5
+    assert m["cost"] == 11
 
 
 def test_prediction_without_training(test_config):
@@ -79,13 +135,53 @@ def test_legacy_metadata_threshold_is_used(trained_detector, test_config, tmp_pa
     assert loaded.threshold == 0.7
 
 
-def test_unreadable_explainer_is_rebuilt(trained_detector, test_config, tmp_path, synthetic_df):
-    """Old pickled explainers fail to load on newer shap; the model must still load."""
+def test_saved_model_is_native_json_without_pickles(trained_detector, tmp_path):
     trained_detector.save_model(tmp_path)
+    assert (tmp_path / "model_v0.0.1.json").exists()
+    assert not list(tmp_path.glob("*.joblib"))
+
+
+def test_loaded_model_gives_identical_predictions(trained_detector, test_config, tmp_path, synthetic_df):
+    trained_detector.save_model(tmp_path)
+    loaded = FraudDetector(test_config)
+    loaded.load_model(tmp_path)
+    before = trained_detector.predict(synthetic_df.head(20))
+    after = loaded.predict(synthetic_df.head(20))
+    assert np.allclose(before["probabilities"], after["probabilities"])
+    assert before["predictions"] == after["predictions"]
+
+
+def test_explanation_includes_feature_values(trained_detector, synthetic_df):
+    row = synthetic_df.head(1)
+    top = trained_detector.explain_prediction(row, num_features=3)[0]["top_features"]
+    assert len(top) == 3
+    for item in top:
+        assert item["value"] == pytest.approx(float(row[item["feature"]].iloc[0]))
+    shap_abs = [abs(item["shap_value"]) for item in top]
+    assert shap_abs == sorted(shap_abs, reverse=True)
+
+
+def test_legacy_v1_model_still_loads(test_config, tmp_path, synthetic_df):
+    """v1.0 = pickled XGBoost model + StandardScaler + (possibly unreadable) explainer."""
+    X = synthetic_df[LEGACY_FEATURES]
+    scaler = StandardScaler().fit(X)
+    model = xgb.XGBClassifier(n_estimators=20).fit(scaler.transform(X), synthetic_df["Class"])
+    joblib.dump(model, tmp_path / "model_v0.0.1.joblib")
+    joblib.dump(scaler, tmp_path / "scaler_v0.0.1.joblib")
     (tmp_path / "explainer_v0.0.1.joblib").write_bytes(b"not a pickle")
+    (tmp_path / "metadata_v0.0.1.json").write_text(json.dumps(
+        {"feature_names": LEGACY_FEATURES, "fraud_threshold": 0.8}))
 
     loaded = FraudDetector(test_config)
     loaded.load_model(tmp_path)
-    assert loaded.is_trained
+    assert loaded.is_trained and loaded.threshold == 0.8
+    assert loaded.feature_names == LEGACY_FEATURES
+    expected = model.predict_proba(scaler.transform(X.head(10)))[:, 1]
+    assert np.allclose(loaded.predict(synthetic_df.head(10))["probabilities"], expected)
     assert loaded.explainer is not None
     assert len(loaded.explain_prediction(synthetic_df.head(1))) == 1
+
+
+def test_missing_model_raises(test_config, tmp_path):
+    with pytest.raises(FileNotFoundError):
+        FraudDetector(test_config).load_model(tmp_path)

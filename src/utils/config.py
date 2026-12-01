@@ -30,9 +30,11 @@ class Config:
         
         # Model Configuration
         self.model_name = os.getenv("MODEL_NAME", "xgboost_fraud_detector")
-        self.model_version = os.getenv("MODEL_VERSION", "v1.0")
+        self.model_version = os.getenv("MODEL_VERSION", "v2.0")
         self.random_state = int(os.getenv("RANDOM_STATE", 42))
         self.test_size = float(os.getenv("TEST_SIZE", 0.2))
+        # Validation split: early stopping + threshold choice (train gets the rest)
+        self.val_size = float(os.getenv("VAL_SIZE", 0.2))
         
         # Feature Engineering
         self.feature_columns = [
