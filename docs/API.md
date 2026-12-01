@@ -1,421 +1,176 @@
-# 🔌 API Documentation
+# API reference
 
-## Overview
+The interactive docs at **`/docs`** (Swagger UI) and **`/redoc`** are generated from the code and always match it. This page explains the endpoints in plain terms and shows real responses from model v2.0.
 
-The Fraud Detection API provides real-time transaction analysis with machine learning-powered fraud detection. All endpoints return JSON responses and support standard HTTP status codes.
+Base URL locally: `http://localhost:8000`
 
-## Base URL
+## Endpoints
 
+| Method | Path | Auth¹ | Rate limit² | Purpose |
+|---|---|---|---|---|
+| POST | `/api/v1/predict` | ✅ | 100/min | Score one transaction |
+| POST | `/api/v1/predict/batch` | ✅ | 20/min | Score 1–1000 transactions |
+| POST | `/api/v1/explain` | ✅ | 100/min³ | Score one transaction and explain it with SHAP |
+| GET | `/health/` | — | — | Liveness: the process is up |
+| GET | `/health/live` | — | — | Liveness with CPU and memory usage |
+| GET | `/health/ready` | — | — | Readiness: **200** once a model is loaded, **503** otherwise |
+| GET | `/health/info` | ✅ | — | Version, model info and (non-secret) settings |
+| GET | `/metrics/` | — | — | Prometheus metrics (blocked at the load balancer on AWS) |
+| GET | `/metrics/health-metrics` | ✅ | — | JSON summary: system, model, training metrics, drift |
+| GET | `/docs`, `/redoc`, `/openapi.json` | — | — | API documentation |
+
+¹ Only when `ENABLE_AUTH=true`: send the key in the `X-API-Key` header.
+² Per client (API key, or IP when no key is sent) per minute; configurable, `0` disables. Each worker process counts separately.
+³ `/predict` and `/explain` share one budget.
+
+## Request format
+
+Every transaction has the 30 columns of the training data. `Time` is accepted for compatibility, but v2.0 ignores it.
+
+```json
+{"Time": 0.0, "V1": -1.3598, "V2": -0.0728, "V3": 2.5363, "V4": 1.3782, "V5": -0.3383, "V6": 0.4624,
+ "V7": 0.2396, "V8": 0.0987, "V9": 0.3638, "V10": 0.0908, "V11": -0.5516, "V12": -0.6178, "V13": -0.9914,
+ "V14": -0.3112, "V15": 1.4682, "V16": -0.4704, "V17": 0.208, "V18": 0.0258, "V19": 0.404, "V20": 0.2514,
+ "V21": -0.0183, "V22": 0.2778, "V23": -0.1105, "V24": 0.0669, "V25": 0.1285, "V26": -0.1891,
+ "V27": 0.1336, "V28": -0.0211, "Amount": 149.62}
 ```
-http://localhost:8000  # Development
-https://api.fraud-detection.com  # Production
-```
 
-## Authentication
+Validation rules (violations return **422**):
 
-API requests require authentication using an API key in the header:
+- all 30 fields are required, and must be numbers
+- `Amount` must be at least 0
+- `NaN` and `Infinity` are rejected
+- unknown fields are rejected, which catches typos
+
+## `POST /api/v1/predict`
 
 ```bash
-curl -H "X-API-Key: your-api-key-here" \
-     -H "Content-Type: application/json" \
-     http://localhost:8000/health
+curl -X POST http://localhost:8000/api/v1/predict \
+     -H "Content-Type: application/json" -H "X-API-Key: $API_KEY" \
+     -d @transaction.json
 ```
 
-## Core Endpoints
-
-### 1. Single Transaction Prediction
-
-**POST /predict**
-
-Analyze a single transaction for fraud probability.
-
-```bash
-curl -X POST "http://localhost:8000/predict" \
-     -H "Content-Type: application/json" \
-     -H "X-API-Key: your-api-key" \
-     -d '{
-       "features": [1.2, -0.5, 0.8, 1.1, -0.3, ...]
-     }'
-```
-
-**Request Body:**
 ```json
 {
-  "features": [float, float, ...],  // 30 features (V1-V28, Amount, Time)
-  "transaction_id": "string"        // Optional transaction identifier
-}
-```
-
-**Response:**
-```json
-{
-  "fraud_probability": 0.15,
+  "prediction_id": "88b56f4c-79ec-47ba-bfe6-0666f719dd63",
   "is_fraud": false,
-  "confidence": 0.85,
-  "prediction_time_ms": 45,
-  "transaction_id": "txn_123",
-  "timestamp": "2024-01-01T12:00:00Z"
+  "fraud_probability": 1.7479022062616423e-05,
+  "confidence_score": 0.9999825209779374,
+  "model_version": "v2.0",
+  "processing_time_ms": 3.40,
+  "timestamp": 1796125113.269429,
+  "threshold_used": 0.7741198539733887
 }
 ```
 
-### 2. Batch Transaction Processing
+| Field | Meaning |
+|---|---|
+| `is_fraud` | `fraud_probability >= threshold_used` |
+| `fraud_probability` | The model's score. **Not calibrated**: compare it with the threshold rather than reading it as a percentage (see the [model card](MODEL_CARD.md#limitations)) |
+| `confidence_score` | `max(p, 1 - p)` |
+| `threshold_used` | The threshold saved with the model, unless the `FRAUD_THRESHOLD` setting overrides it |
 
-**POST /predict/batch**
+## `POST /api/v1/predict/batch`
 
-Process multiple transactions efficiently.
+Body: `{"transactions": [ <transaction>, ... ]}` with 1–1000 items.
 
-```bash
-curl -X POST "http://localhost:8000/predict/batch" \
-     -H "Content-Type: application/json" \
-     -H "X-API-Key: your-api-key" \
-     -d '{
-       "transactions": [
-         {"features": [1.2, -0.5, ...], "id": "txn_1"},
-         {"features": [0.8, 1.1, ...], "id": "txn_2"}
-       ]
-     }'
-```
-
-**Request Body:**
 ```json
 {
-  "transactions": [
-    {
-      "features": [float, float, ...],
-      "id": "string"
-    }
-  ],
-  "return_explanations": false  // Optional: include SHAP explanations
-}
-```
-
-**Response:**
-```json
-{
+  "prediction_id": "6b5a5db1-8a4c-4bba-9685-2fe5b7f7f5eb",
   "predictions": [
-    {
-      "id": "txn_1",
-      "fraud_probability": 0.15,
-      "is_fraud": false,
-      "confidence": 0.85
-    }
+    {"prediction_id": "6b5a5db1-8a4c-4bba-9685-2fe5b7f7f5eb_0", "is_fraud": false, "fraud_probability": 1.7479e-05,
+     "confidence_score": 0.99998, "model_version": "v2.0", "processing_time_ms": 0.0, "timestamp": 1796125113.30,
+     "threshold_used": 0.7741198539733887}
   ],
-  "total_processed": 2,
-  "processing_time_ms": 120,
-  "timestamp": "2024-01-01T12:00:00Z"
+  "total_transactions": 2,
+  "fraud_count": 0,
+  "processing_time_ms": 3.25,
+  "timestamp": 1796125113.303728
 }
 ```
 
-### 3. Model Explanations
+Per-item `processing_time_ms` is 0. The batch total is reported at the top level.
 
-**POST /explain**
+## `POST /api/v1/explain?num_features=5`
 
-Get SHAP explanations for predictions to understand model decisions.
+Same body as `/predict`. `num_features` (1–50, default 5) is how many top contributors to return.
 
-```bash
-curl -X POST "http://localhost:8000/explain" \
-     -H "Content-Type: application/json" \
-     -H "X-API-Key: your-api-key" \
-     -d '{
-       "features": [1.2, -0.5, 0.8, ...],
-       "explanation_type": "local"
-     }'
-```
-
-**Request Body:**
 ```json
 {
-  "features": [float, float, ...],
-  "explanation_type": "local",     // "local" or "global"
-  "top_features": 10               // Number of top features to return
-}
-```
-
-**Response:**
-```json
-{
-  "prediction": {
-    "fraud_probability": 0.15,
-    "is_fraud": false
-  },
+  "prediction_id": "7e1be179-8c9d-4bbb-a224-f4bd89f3a664",
+  "prediction": { "...": "same fields as /predict" },
   "explanation": {
-    "feature_importance": [
-      {"feature": "V14", "importance": 0.25, "value": 1.2},
-      {"feature": "Amount", "importance": 0.18, "value": 149.62}
-    ],
-    "base_value": 0.001727,
-    "explanation_type": "local"
+    "expected_value": -2.729926347732544,
+    "feature_names": ["V1", "V2", "V3", "..."],
+    "shap_values": [0.0793, 0.2681, -0.9512, "..."]
   },
-  "timestamp": "2024-01-01T12:00:00Z"
+  "top_features": [
+    {"feature": "V14", "value": -0.3112, "shap_value": -2.0755, "importance": 2.0755},
+    {"feature": "V10", "value": 0.0908, "shap_value": -0.9601, "importance": 0.9601},
+    {"feature": "V3",  "value": 2.5363,  "shap_value": -0.9512, "importance": 0.9512}
+  ]
 }
 ```
 
-### 4. Model Training
+SHAP values are in **log-odds**: `expected_value` plus the sum of all `shap_values` gives the model's raw score for this transaction. Positive values push towards fraud, negative values towards legitimate. Here `V14`, `V10` and `V3` all push this transaction towards "legitimate".
 
-**POST /train**
-
-Retrain the model with new data.
-
-```bash
-curl -X POST "http://localhost:8000/train" \
-     -H "Content-Type: application/json" \
-     -H "X-API-Key: your-api-key" \
-     -d '{
-       "data_source": "s3://bucket/new-data.csv",
-       "retrain_type": "incremental"
-     }'
-```
-
-## Management Endpoints
-
-### 1. Health Checks
-
-**GET /health**
-
-Basic health status check.
-
-```bash
-curl "http://localhost:8000/health"
-```
-
-**Response:**
-```json
-{
-  "status": "healthy",
-  "timestamp": "2024-01-01T12:00:00Z",
-  "version": "1.0.0"
-}
-```
-
-**GET /health/detailed**
-
-Comprehensive health diagnostics.
-
-```bash
-curl "http://localhost:8000/health/detailed"
-```
-
-**Response:**
-```json
-{
-  "status": "healthy",
-  "components": {
-    "api": {"status": "healthy", "response_time_ms": 5},
-    "model": {"status": "healthy", "last_trained": "2024-01-01T10:00:00Z"},
-    "database": {"status": "healthy", "connection_pool": "5/10"}
-  },
-  "system": {
-    "cpu_usage": 15.5,
-    "memory_usage": 60.2,
-    "disk_usage": 45.0
-  },
-  "timestamp": "2024-01-01T12:00:00Z"
-}
-```
-
-### 2. Model Information
-
-**GET /model/info**
-
-Get model metadata and information.
-
-```bash
-curl "http://localhost:8000/model/info"
-```
-
-**Response:**
-```json
-{
-  "model_type": "XGBoost",
-  "version": "1.0.0",
-  "trained_at": "2024-01-01T10:00:00Z",
-  "training_data": {
-    "total_samples": 284807,
-    "fraud_rate": 0.001727,
-    "features": 30
-  },
-  "performance": {
-    "roc_auc": 0.992,
-    "precision": 0.854,
-    "recall": 0.887,
-    "f1_score": 0.870
-  }
-}
-```
-
-**GET /model/performance**
-
-Get detailed model performance metrics.
-
-```bash
-curl "http://localhost:8000/model/performance"
-```
-
-### 3. Metrics
-
-**GET /metrics**
-
-Prometheus-compatible metrics for monitoring.
-
-```bash
-curl "http://localhost:8000/metrics"
-```
-
-**Response:**
-```
-# HELP fraud_predictions_total Total number of fraud predictions
-# TYPE fraud_predictions_total counter
-fraud_predictions_total 1245
-
-# HELP fraud_predictions_duration_seconds Time spent on predictions
-# TYPE fraud_predictions_duration_seconds histogram
-fraud_predictions_duration_seconds_bucket{le="0.1"} 1200
-fraud_predictions_duration_seconds_bucket{le="0.5"} 1245
-```
-
-## Response Status Codes
-
-| Code | Description |
-|------|-------------|
-| 200  | Success |
-| 400  | Bad Request - Invalid input |
-| 401  | Unauthorized - Invalid API key |
-| 422  | Validation Error - Invalid data format |
-| 429  | Too Many Requests - Rate limit exceeded |
-| 500  | Internal Server Error |
-| 503  | Service Unavailable - Model not ready |
-
-## Error Response Format
+## Health
 
 ```json
-{
-  "error": {
-    "code": "INVALID_INPUT",
-    "message": "Features array must contain exactly 30 values",
-    "details": {
-      "received_features": 28,
-      "expected_features": 30
-    }
-  },
-  "timestamp": "2024-01-01T12:00:00Z",
-  "request_id": "req_123456"
-}
+GET /health/        → 200 {"status": "healthy", "service": "fraud-detection-api", "version": "2.0.0", "timestamp": ...}
+GET /health/ready   → 200 {"ready": true, "model_version": "v2.0", "timestamp": ...}
+                    → 503 {"ready": false, "model_version": null, ...}   when no model is loaded
 ```
 
-## Rate Limiting
+Use `/health/` for liveness probes and `/health/ready` for load-balancer and readiness checks.
 
-API requests are limited to:
-- **100 requests/minute** for single predictions
-- **20 requests/minute** for batch predictions
-- **10 requests/minute** for model training
+## Errors
 
-Rate limit headers are included in responses:
-```
-X-RateLimit-Limit: 100
-X-RateLimit-Remaining: 95
-X-RateLimit-Reset: 1640995200
-```
+| Status | When | Body |
+|---|---|---|
+| 401 | Auth enabled and the key is missing or wrong | `{"detail": "API key required"}` / `{"detail": "Invalid API key"}` |
+| 422 | Invalid input | `{"detail": [{"loc": ["body", "Amount"], "msg": "Input should be greater than or equal to 0", "type": "greater_than_equal"}]}` |
+| 429 | Rate limit exceeded | `{"detail": "Rate limit exceeded"}` plus a `Retry-After` header (seconds) |
+| 500 | Unexpected server error | `{"detail": "Internal server error", "request_id": "..."}`. Details are only in the server logs |
+| 503 | No model loaded, or no SHAP explainer | `{"detail": "Model is not loaded"}` |
 
-## Feature Format
+422 responses never echo the submitted values back.
 
-The API expects 30 features in the following order:
+## Headers
 
-| Index | Feature | Description |
-|-------|---------|-------------|
-| 0-27  | V1-V28  | PCA-transformed features |
-| 28    | Amount  | Transaction amount |
-| 29    | Time    | Time since first transaction |
+| Header | Direction | Meaning |
+|---|---|---|
+| `X-API-Key` | request | API key, when `ENABLE_AUTH=true` |
+| `X-Request-ID` | both | A short ID you send (letters, digits, `-`, `_`, up to 64 chars) is reused; otherwise one is generated. It appears in logs and the audit log, so quote it when reporting a problem. |
+| `X-Process-Time-Ms` | response | Server-side processing time |
+| `X-RateLimit-Limit`, `X-RateLimit-Remaining` | response | Rate-limit budget on rate-limited endpoints |
 
-## SDK Examples
-
-### Python SDK
+## Python example
 
 ```python
 import requests
 
+API = "http://localhost:8000"
+headers = {"X-API-Key": "your-key"}  # only needed when ENABLE_AUTH=true
 
-class FraudDetectionClient:
-    def __init__(self, base_url, api_key):
-        self.base_url = base_url
-        self.headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
-
-    def predict(self, features, transaction_id=None):
-        data = {"features": features}
-        if transaction_id:
-            data["transaction_id"] = transaction_id
-
-        response = requests.post(f"{self.base_url}/predict", json=data, headers=self.headers)
-        return response.json()
-
-
-# Usage
-client = FraudDetectionClient("http://localhost:8000", "your-api-key")
-result = client.predict([1.2, -0.5, 0.8, ...])
-print(f"Fraud probability: {result['fraud_probability']}")
+transaction = {"Time": 0, **{f"V{i}": 0.0 for i in range(1, 29)}, "Amount": 42.0}
+r = requests.post(f"{API}/api/v1/predict", json=transaction, headers=headers, timeout=5)
+r.raise_for_status()
+result = r.json()
+print(result["is_fraud"], result["fraud_probability"], r.headers["X-Request-ID"])
 ```
 
-### JavaScript SDK
+## Prometheus metrics (`/metrics/`)
 
-```javascript
-class FraudDetectionClient {
-  constructor(baseUrl, apiKey) {
-    this.baseUrl = baseUrl;
-    this.apiKey = apiKey;
-  }
-
-  async predict(features, transactionId = null) {
-    const data = { features };
-    if (transactionId) data.transaction_id = transactionId;
-
-    const response = await fetch(`${this.baseUrl}/predict`, {
-      method: 'POST',
-      headers: {
-        'X-API-Key': this.apiKey,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(data)
-    });
-
-    return response.json();
-  }
-}
-
-// Usage
-const client = new FraudDetectionClient('http://localhost:8000', 'your-api-key');
-const result = await client.predict([1.2, -0.5, 0.8, ...]);
-console.log(`Fraud probability: ${result.fraud_probability}`);
-```
-
-## Best Practices
-
-### Performance
-- Use batch endpoints for multiple transactions
-- Cache model info/performance data
-- Implement request retries with exponential backoff
-- Monitor response times and adjust timeouts
-
-### Security
-- Store API keys securely (environment variables)
-- Use HTTPS in production
-- Implement request signing for sensitive data
-- Regularly rotate API keys
-
-### Error Handling
-- Always check status codes
-- Implement proper error handling for rate limits
-- Log errors for debugging
-- Provide user-friendly error messages
-
-### Monitoring
-- Track prediction accuracy over time
-- Monitor API response times
-- Set up alerts for error rates
-- Track business metrics (fraud detection rate)
-
-## Support
-
-For API support:
-- Check the health endpoints for system status
-- Review error messages for specific issues
-- Contact support with request IDs for faster resolution
-- Check the monitoring dashboard for system metrics
+| Metric | Type | Labels |
+|---|---|---|
+| `fraud_predictions_total` | counter | `prediction_type` (single, batch, explain), `result` (fraud, legit) |
+| `fraud_prediction_duration_seconds` | histogram | `prediction_type` |
+| `fraud_detection_rate` | gauge | — share flagged since the process started |
+| `fraud_model_info` | gauge | `model_version`, `is_trained`; 1 when a model is loaded |
+| `fraud_feature_psi` | gauge | `feature`; drift vs. training data, reported after `DRIFT_MIN_SAMPLES` requests |
+| `fraud_score_psi` | gauge | — score drift vs. validation data |
+| `fraud_drift_window_samples` | gauge | — requests currently in the drift window |
+| `api_requests_total` | counter | `method`, `endpoint` (route template), `status_code` |
+| `api_request_duration_seconds` | histogram | `method`, `endpoint` |
+| `active_connections` | gauge | — requests in flight |

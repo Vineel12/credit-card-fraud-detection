@@ -33,11 +33,11 @@ from fastapi import FastAPI
 app = FastAPI()
 
 
-@app.post("/predict")
-async def predict_fraud(transaction_data):
-    # This is like a waiter taking your order
-    result = our_ai_model.predict(transaction_data)
-    return {"is_fraud": result}
+@router.post("/predict")
+def predict_fraud(transaction: TransactionData):
+    # FastAPI has already checked the order: all 30 fields present, numbers, Amount >= 0
+    result = detector.predict(pd.DataFrame([transaction.model_dump()]))
+    return {"is_fraud": bool(result["predictions"][0]), ...}
 ```
 
 **Why FastAPI vs other options:**
@@ -57,37 +57,38 @@ Imagine teaching a child to recognize cats vs dogs:
 
 Our AI does the same with transactions:
 1. We show it 284,807 transactions labeled "fraud" or "legitimate"
-2. It learns patterns: fraudsters spend at unusual times, amounts, etc.
-3. When a new transaction comes, it predicts if it's fraud
+2. It learns patterns. For example, a quarter of frauds are tiny "test" charges of about $1, and some combinations of the anonymised features (`V14`, `V4`, ...) almost only occur in fraud
+3. When a new transaction comes, it predicts a fraud probability; above a threshold, we flag it
 
 ### Why XGBoost?
 **XGBoost** is our AI "brain". Think of it like this:
 
 ```
-Regular AI: One expert giving opinion
-XGBoost: 100 experts voting, majority wins
+One decision tree:  one simple flowchart ("is V14 < -5? is Amount < 2? ...")
+XGBoost:            705 small flowcharts, each built to fix the mistakes of the ones before it.
+                    Their scores are added up into one fraud score.
 ```
 
 **Why XGBoost vs other options:**
 - **vs Linear Regression**: Too simple, like using a ruler to measure a mountain
 - **vs Neural Networks**: Like using a rocket to go to the grocery store (overkill)
-- **vs Random Forest**: Good, but XGBoost is the upgraded version
+- **vs Random Forest**: Also many trees, but built independently and averaged. Boosting is often more accurate on tabular data (not benchmarked here yet: plan item 2.7)
 - **vs SVM**: Works well but slower and harder to explain
 
-**Simple explanation**: XGBoost is like having 100 fraud experts look at a transaction and vote. If 80 say "fraud" and 20 say "legitimate", it's probably fraud.
+**Simple explanation**: imagine a first fraud analyst writes rough rules. A second analyst looks only at the cases the first got wrong and adds corrections. A third corrects the second, and so on, 705 times. Adding up everyone's corrections gives a very accurate score.
 
 ### What is SHAP?
 **SHAP** is like having the AI explain its reasoning:
 
 ```
-AI: "This is fraud"
-You: "Why?"
-SHAP: "Because it happened at 3 AM (-0.5 points), 
-       high amount (+0.8 points), 
-       unusual location (+0.3 points)"
+AI:   "This is fraud (probability 0.995)"
+You:  "Why?"
+SHAP: "V14 = -9  pushed the score up a lot
+       V4  =  6  pushed it up
+       V12 = -8  pushed it up a bit ..."
 ```
 
-This is crucial because banks need to explain to customers why they blocked a transaction.
+Try `/api/v1/explain` to see the real numbers. The contributions add up exactly to the model's score. This lets an analyst see *why* a transaction was flagged. In this dataset the features are anonymised (`V1`–`V28`), so the explanations make sense to analysts with access to the original data, not to customers.
 
 ## 🐳 Docker: Packaging Our Application
 
@@ -97,12 +98,13 @@ Imagine you wrote a recipe that works perfectly in your kitchen, but when friend
 **Docker** solves this by creating a "universal kitchen" that works exactly the same everywhere:
 
 ```dockerfile
-# This is like a recipe that includes the kitchen too!
-FROM python:3.10-slim  # Start with a basic kitchen
-COPY requirements.txt .  # Bring our ingredient list
-RUN pip install -r requirements.txt  # Install all ingredients
-COPY . /app  # Bring our recipe
-CMD ["python", "-m", "uvicorn", "src.api.main:app"]  # Start cooking
+# Simplified from our Dockerfile - a recipe that includes the kitchen too!
+FROM python:3.13-slim                              # start with a basic kitchen
+COPY requirements.txt .                            # bring the ingredient list
+RUN pip install -r requirements.txt                # install the ingredients
+COPY . .                                           # bring the recipe (code + trained model)
+USER fraudapi                                      # don't cook as the restaurant owner (root)
+CMD ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000"]   # start cooking
 ```
 
 **Why Docker vs other options:**
@@ -124,9 +126,9 @@ Instead of buying and maintaining your own computers, you rent them from compani
 
 ```
 You: "I need to run my app"
-ECS: "I'll start 3 copies on different computers"
+ECS: "I'll start 2 copies in two different data centres"
 You: "More people are using it, it's getting slow"
-ECS: "I'll automatically start 5 more copies"
+ECS: "CPU is above 60%, I'll start more copies (up to 6)"
 You: "Traffic is low now"
 ECS: "I'll shut down the extra copies to save money"
 ```
@@ -143,23 +145,28 @@ ECS: "I'll shut down the extra copies to save money"
 Like checking ID at a club entrance:
 
 ```python
-@app.middleware("http")
-async def authenticate(request: Request, call_next):
-    api_key = request.headers.get("X-API-Key")
-    if api_key != our_secret_key:
-        return "Access Denied"  # Bouncer says no
-    return await call_next(request)  # Welcome in!
+# src/api/dependencies.py (simplified)
+def require_api_key(api_key=Security(APIKeyHeader(name="X-API-Key")), config=Depends(get_config)):
+    if not config.enable_auth:
+        return  # no bouncer tonight
+    if not api_key:
+        raise HTTPException(401, "API key required")  # no ID
+    if not hmac.compare_digest(api_key, config.api_key):  # constant-time comparison,
+        raise HTTPException(401, "Invalid API key")  # so timing can't leak the key
 ```
+
+The real key lives in AWS Secrets Manager (or your `.env`), never in the code, and the app refuses to start with a placeholder key.
 
 ### Rate Limiting (Don't Abuse Our Service)
 Like a restaurant saying "maximum 2 drinks per person per hour":
 
 ```python
-# Only allow 100 requests per minute per user
-@limiter.limit("100/minute")
-async def predict_fraud():
-    # Process the request
+# Every client (API key, or IP address) gets a budget per minute
+@router.post("/predict", dependencies=[Depends(predict_rate_limit)])   # 100/minute by default
+def predict_fraud(...): ...
 ```
+
+Go over the budget and you get HTTP `429 Too Many Requests` with a `Retry-After` header saying when to come back.
 
 **Why these security measures:**
 - **Prevents abuse**: Stops people from overwhelming our system
@@ -172,13 +179,14 @@ async def predict_fraud():
 **Prometheus** is like having security cameras and sensors throughout a building:
 
 ```python
-# Count how many predictions we've made
-fraud_predictions_total.inc()
+# Count every scored transaction, labelled fraud or legit
+prediction_counter.labels(prediction_type="single", result="fraud").inc()
 
-# Measure how long predictions take
-with fraud_prediction_time.time():
-    result = model.predict(data)
+# Record how long scoring took
+prediction_histogram.labels(prediction_type="single").observe(duration)
 ```
+
+Prometheus collects these every 15 seconds, Grafana draws them on a dashboard, and alert rules fire when something looks wrong, for example when more than 5% of requests fail or the incoming data drifts away from the training data.
 
 **Why monitoring is crucial:**
 - **Performance**: Is our system fast enough?
@@ -189,35 +197,34 @@ with fraud_prediction_time.time():
 ### Health Checks
 Like a nurse checking your vital signs:
 
-```python
-@app.get("/health")
-async def health_check():
-    return {"status": "healthy", "model_loaded": True, "database_connected": True, "memory_usage": "60%"}
 ```
+GET /health/        -> 200 {"status": "healthy", ...}             "I'm alive"
+GET /health/ready   -> 200 {"ready": true, "model_version": ...}   "I can do my job"
+                    -> 503 {"ready": false, ...}                   "Don't send me patients yet - no model loaded"
+```
+
+The load balancer only sends traffic to copies that answer "ready".
 
 ## 🧪 Testing: Making Sure Everything Works
 
 ### Why Testing is Important
 Imagine building a bridge without testing if it can hold weight - disaster waiting to happen!
 
-Our testing strategy:
+A real test from `tests/api/test_routes.py`:
 ```python
-def test_fraud_prediction():
-    # Test with known fraud transaction
-    result = api.predict([suspicious_transaction])
-    assert result["is_fraud"] == True
-
-
-def test_legitimate_prediction():
-    # Test with known good transaction
-    result = api.predict([normal_transaction])
-    assert result["is_fraud"] == False
+def test_predict_flags_obvious_fraud(client, sample_transaction):
+    """The synthetic model learned that high V1 + low V2 means fraud."""
+    sample_transaction.update(V1=4.0, V2=-4.0)
+    assert client.post("/api/v1/predict", json=sample_transaction).json()["is_fraud"] is True
 ```
 
-**Types of tests we implemented:**
-1. **Unit tests**: Test individual functions (like testing each ingredient)
-2. **Integration tests**: Test how parts work together (like testing the complete recipe)
-3. **API tests**: Test the entire system (like testing the restaurant experience)
+**How the 120+ tests work:**
+1. **A tiny practice kitchen:** a small model is trained in about a second on made-up data, so tests don't need the 150 MB dataset.
+2. **Unit tests** check single pieces: metrics, the threshold choice, saving and loading, drift maths.
+3. **API tests** start the real app and send real HTTP requests: valid and invalid input, authentication, rate limits, error handling.
+4. **Config tests** check that every alert rule and dashboard chart uses a metric the app actually produces.
+
+`python tasks.py check` runs them all, plus style and type checks. GitHub Actions runs the same thing on every push.
 
 ## 📁 Project Structure: Organization Matters
 
@@ -235,14 +242,17 @@ All mixed together in 12,660+ lines!
 
 ### After (Organized)
 ```
-fraud-detection-v2/
-├── src/api/          # Restaurant front-of-house
-├── src/models/       # Kitchen (where AI cooking happens)
-├── src/utils/        # Utilities (like kitchen tools)
-├── deployment/       # Instructions for opening new restaurants
-├── tests/           # Quality control
-├── docs/            # Instruction manuals
-└── data/            # Raw ingredients
+V2/
+├── src/api/          # Restaurant front-of-house (endpoints, security, logging)
+├── src/models/       # Kitchen (training, predicting, explaining)
+├── src/monitoring/   # Taste-testing the ingredients (data drift)
+├── src/utils/        # Kitchen tools (settings, logging)
+├── src/train.py      # The training recipe: python -m src.train
+├── deployment/       # Instructions for opening new restaurants (monitoring, AWS)
+├── tests/            # Quality control
+├── docs/             # Instruction manuals
+├── data/             # Raw ingredients (not in git)
+└── models/           # The trained model (not in git; recreate with the recipe)
 ```
 
 **Why this structure:**
@@ -256,28 +266,33 @@ fraud-detection-v2/
 ### What is Configuration?
 Like settings on your phone - same app, different preferences:
 
-```python
-# Development settings (for testing)
-DEBUG = True
-API_PORT = 8000
-LOG_LEVEL = "DEBUG"
+```dotenv
+# .env for development
+LOG_FORMAT=text
+LOG_LEVEL=DEBUG
+ENABLE_AUTH=false
 
-# Production settings (for real users)
-DEBUG = False
-API_PORT = 80
-LOG_LEVEL = "ERROR"
+# Production
+LOG_FORMAT=json
+LOG_LEVEL=INFO
+ENABLE_AUTH=true
+API_KEY=<from a secret store>
 ```
 
 ### Why Environment Variables?
 Instead of hardcoding settings, we use environment variables:
 
-```bash
+```python
 # Bad (hardcoded)
-database_url = "postgresql://user:***REMOVED***@localhost:5432/db"
+API_KEY = "super-secret-123"
 
-# Good (configurable)
-database_url = os.getenv("DATABASE_URL")
+
+# Good (configurable, validated, and hidden when printed)
+class Config(BaseSettings):
+    api_key: SecretStr = SecretStr("")  # read from the API_KEY environment variable
 ```
+
+All settings are listed in [CONFIGURATION.md](CONFIGURATION.md).
 
 **Benefits:**
 - **Security**: Passwords not in code
@@ -290,11 +305,11 @@ database_url = os.getenv("DATABASE_URL")
 **We chose a modular monolith:**
 
 ```
-Monolithic (what we have):
-[API + ML Model + Database] - All in one optimized package
+Modular monolith (what we have):
+[API + ML model in one process]  +  separate monitoring (Prometheus, Grafana)
 
-Pure Microservices:
-[API Service] + [ML Service] + [Database Service] + [Auth Service]
+Pure microservices:
+[API service] + [ML service] + [Auth service] + ...
 ```
 
 **Why monolithic for our case:**
@@ -303,58 +318,51 @@ Pure Microservices:
 - **Easier debugging**: All logs in one place
 - **Cost effective**: Fewer servers needed
 
-### Synchronous vs Asynchronous Processing
-**We chose hybrid approach:**
+### Synchronous predictions
+Each prediction is computed while the caller waits, because that's what a payment flow needs: an answer before the transaction completes. The prediction routes are plain Python functions, so FastAPI runs them in a thread pool and one slow request doesn't block the others.
 
 ```python
-# Fast predictions: Synchronous (immediate response)
-@app.post("/predict")
-async def predict_fraud(data):
-    result = model.predict(data)  # < 100ms
-    return result
-
-
-# Slow training: Asynchronous (background job)
-@app.post("/train")
-async def retrain_model(data):
-    background_task.add_task(train_model, data)
-    return {"status": "training started"}
+@router.post("/predict")
+def predict_fraud(transaction: TransactionData, ...):
+    result = detector.predict(pd.DataFrame([transaction.model_dump()]))
+    ...
 ```
 
-### Database Choices
-**We designed for flexibility:**
-- **Development**: SQLite (file-based, simple)
-- **Production**: PostgreSQL (robust, scalable)
-- **Why not NoSQL**: Our data is structured and relational
+Training is **not** an API endpoint. It's a separate command (`python -m src.train`) that produces a new model version you can review before switching to it. Retraining automatically inside the API would mean an untested model could start making decisions.
+
+### Storage
+There is no database. The model is a file (`models/model_v2.0.json`), and every prediction is appended to an audit log file (`logs/audit.jsonl`, one JSON object per line). A database becomes worthwhile once you need to query past predictions or store analyst feedback for retraining.
 
 ## 📈 Performance Considerations
 
-### Why These Optimizations Matter
-Real-world requirements:
-- **Latency**: Banks need decisions in < 100ms
-- **Throughput**: Handle 1000+ transactions per second
-- **Accuracy**: 99%+ accuracy required
-- **Availability**: 99.9% uptime (less than 9 hours downtime per year)
+### What we measured
+Measured on a laptop running the Docker container (one worker, sequential requests):
 
-### Caching Strategy
+| Request | Typical time |
+|---|---|
+| One prediction | about 7 ms |
+| One prediction + SHAP explanation | about 12 ms |
+| A batch of 1000 transactions | about 45 ms, roughly 22,000 per second |
+
+A real payment system usually wants a decision well under 100 ms, so there is plenty of headroom.
+
+**Why accuracy is the wrong number:** only 0.17% of transactions are fraud, so a "model" that always answers "not fraud" is 99.83% accurate and completely useless. We use **precision** (of the transactions we flag, how many really are fraud?) and **recall** (of all frauds, how many did we catch?).
+
+### Load the model once
 ```python
-# Cache model in memory (like keeping tools handy)
-model = load_model()  # Load once at startup
-
-
-# Cache frequent predictions
-@lru_cache(maxsize=1000)
-def predict_cached(transaction_hash):
-    return model.predict(transaction)
+# At startup (in the app's lifespan), not on every request
+detector.load_model()
 ```
+Loading takes a fraction of a second; doing it per request would multiply the latency.
 
-### Auto-scaling
-```yaml
-# Automatically add more servers when busy
-autoscaling:
-  minReplicas: 2  # Always have 2 running
-  maxReplicas: 10 # Scale up to 10 when busy
-  targetCPUUtilization: 70%  # Add servers when CPU > 70%
+### Scaling
+Each container runs one worker. To handle more traffic, run more containers behind a load balancer. The AWS setup scales automatically between 2 and 6 containers based on CPU:
+
+```hcl
+# deployment/aws/terraform/ecs.tf
+min_capacity = 2
+max_capacity = 6
+target_value = 60   # add containers when average CPU is above 60%
 ```
 
 ## 🔍 Why These Technology Choices
@@ -397,30 +405,18 @@ autoscaling:
 
 ## 🎯 Business Value Explained
 
-### Cost Savings
-```
-Manual fraud review: $5 per transaction
-AI fraud detection: $0.01 per transaction
+What the model does on the 56,962 test transactions it never saw during training:
 
-For 1 million transactions/day:
-Manual: $5,000,000
-AI: $10,000
-Savings: $4,990,000 per day!
+```
+99 frauds      -> 80 caught, 19 missed
+56,863 normal  -> 56,859 passed, 4 wrongly flagged
 ```
 
-### Risk Reduction
-```
-Without AI: Catch 60% of fraud, lose $1M/day
-With AI: Catch 95% of fraud, lose $150K/day
-Risk reduction: $850K/day
-```
+- **Precision 95%:** when it flags something, it's almost always fraud, so reviewers don't waste time.
+- **Recall 81%:** it catches about 4 out of 5 frauds.
+- **The threshold is a business decision.** Lowering it catches more fraud but flags more legitimate customers. If you know what a missed fraud and a false alarm each cost, the training command can pick the threshold that minimises total cost (`--threshold-strategy cost`).
 
-### Customer Experience
-```
-Manual review: 2-24 hour delays
-AI prediction: <100ms response
-Result: Happy customers, more transactions
-```
+These numbers come from 2 days of anonymised European card data. Results on another bank's data would differ.
 
 ## 🔮 Future Enhancements (What's Next)
 
@@ -482,37 +478,25 @@ Future: Test different models simultaneously
 ### Q: Could we have used simpler tools?
 **A:** Yes, but simple tools create complex problems later. We chose tools that grow with us.
 
-## 🎉 Success Metrics
+## 🎉 What Was Achieved
 
-### What We Achieved
-1. **Transformed**: 12,660+ line notebook → 20+ modular files
-2. **Performance**: <100ms prediction latency  
-3. **Scalability**: Handles 1000+ requests/second
-4. **Reliability**: 99.9%+ uptime capability
-5. **Maintainability**: Team can work on different parts simultaneously
-6. **Security**: Enterprise-grade security features
-7. **Monitoring**: Complete observability
-8. **Documentation**: Beginner to expert guides
+1. **Restructured:** a single 12,660-line notebook became a tested Python package (`src/`) with an API, a training command and a deployment setup.
+2. **A better model:** precision went from 24% to 95% at similar recall, after fixing how training decided when to stop.
+3. **Tested:** 120+ automated tests that run in about 10 seconds without needing the dataset.
+4. **Observable:** metrics, alerts, a dashboard, data-drift detection, and an audit log of every decision.
+5. **Deployable:** a Docker image, a local monitoring stack, and Terraform for AWS.
 
-### Business Impact
-- **Reduced operational costs** by 99%
-- **Improved fraud detection** from 60% to 95%+
-- **Decreased response time** from hours to milliseconds
-- **Enabled scalability** to handle growth
-- **Improved compliance** with explainable AI
+Details of every change are in [IMPROVEMENT_PLAN.md](../IMPROVEMENT_PLAN.md).
 
 ---
 
 ## 🎯 Final Thoughts
 
-We didn't just build a fraud detection system - we built a **foundation for intelligent financial services**. Every decision was made thinking about:
+The questions that guided the design:
 
-1. **Scalability**: Will this work with 100x more data?
-2. **Maintainability**: Can a team work on this for years?
-3. **Reliability**: Can we trust this with real money?
-4. **Security**: Is customer data protected?
-5. **Performance**: Is it fast enough for real-time decisions?
+1. **Is the model's quality measured honestly?** Test data is used once, and the threshold is chosen on separate validation data.
+2. **Can we see what it's doing in production?** Logs, metrics, drift and audit.
+3. **Can someone else run it?** One command to train, one to serve, one to check everything.
+4. **Is it safe to expose?** API keys, rate limits, no secrets in logs or responses.
 
-The result is a system that's not just functional, but **production-ready, enterprise-grade, and built to last**.
-
-**Remember**: Great software isn't just about making it work - it's about making it work reliably, securely, and efficiently at scale while being maintainable by a team over time. That's exactly what we built! 🚀
+It is a solid, well-tested foundation, not a finished banking product. The [model card](MODEL_CARD.md#limitations) lists what would still be needed.

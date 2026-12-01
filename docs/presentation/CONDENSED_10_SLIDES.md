@@ -1,5 +1,18 @@
 # 📊 Enterprise Fraud Detection — Ultra‑Condensed
 
+> **Note (updated 2026-12-01):** this outline was written for the original v1.0 system. Several of its numbers and features are out of date. Use these **current v2.0 figures** when presenting (sources: [MODEL_CARD.md](../MODEL_CARD.md), [IMPROVEMENT_PLAN.md](../../IMPROVEMENT_PLAN.md)):
+>
+> | | v1.0 (this outline) | **v2.0 (current)** |
+> |---|---|---|
+> | Precision / recall (test) | 0.24 / 0.86 at threshold 0.5 | **0.95 / 0.81** at 0.774, chosen on validation |
+> | PR-AUC | not reported | **0.88** (test); 0.69 → 0.83 on the same validation data |
+> | Latency | "< 100 ms" (target) | **about 7 ms** per prediction, about 22,000 transactions/s per container (measured) |
+> | Tests | 5 (1 failing) | **120+**, 96% coverage, CI |
+> | Not built | Kafka streaming, Kubernetes, a `/train` endpoint, encryption | — still not built (see the plan's Phase 7) |
+> | Added | — | Drift monitoring (PSI), audit log, rate limiting, Grafana dashboard, AWS Terraform |
+>
+> New charts for slides: [docs/eda/](../eda/README.md) (PCA projection, amount by class, SHAP importance).
+
 10-slide outline capturing problem, data, modeling, API, monitoring, deployment, and business value.
 
 ## 1) Problem & Goal

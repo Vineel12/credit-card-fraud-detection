@@ -6,7 +6,7 @@
 
 ---
 
-## 1. What the project is today
+## 1. What the project was at review time (before Phase 0)
 
 | Area | Files | State |
 |------|-------|-------|
@@ -196,11 +196,36 @@
 
 ## Phase 6 — Documentation clean-up
 
-- [ ] **6.1 Rewrite `README.md` honestly.** It currently claims: "Tests passing", "100% pass rate", encryption, auto-scaling, a `/train` endpoint, rate limiting, `test_system.py`, `tests/integration/`, `notebooks/` and Kubernetes manifests. None of these exist.
-- [ ] **6.2 Merge the overlapping docs.** `COMPLETE_BEGINNERS_GUIDE.md`, `DEPLOYMENT_CHECKLIST.md`, `FINAL_SYSTEM_VALIDATION.md`, `FRAUD_DETECTION_PPT_OUTLINE.md` and `PRESENTATION_FULL_CONTENT.md` overlap. Keep `README.md` and `docs/` (API, configuration, deployment, model card), and move the presentation material to `docs/presentation/`.
-- [ ] **6.3 Fix `docs/API.md`** so it matches the actual endpoints and response formats (OpenAPI at `/docs` is the source of truth).
-- [ ] **6.4 Add a model card** (`docs/MODEL_CARD.md`) covering data, metrics, threshold, limitations and intended use.
-- [ ] **6.5 Recreate the EDA script.** `docs/eda/*.png` exist, but the script that generated them is missing. Add `notebooks/eda.ipynb` or `scripts/eda.py`.
+- [x] **6.1 Rewrite `README.md` honestly.** It currently claims: "Tests passing", "100% pass rate", encryption, auto-scaling, a `/train` endpoint, rate limiting, `test_system.py`, `tests/integration/`, `notebooks/` and Kubernetes manifests. None of these exist.
+- [x] **6.2 Merge the overlapping docs.** `COMPLETE_BEGINNERS_GUIDE.md`, `DEPLOYMENT_CHECKLIST.md`, `FINAL_SYSTEM_VALIDATION.md`, `FRAUD_DETECTION_PPT_OUTLINE.md` and `PRESENTATION_FULL_CONTENT.md` overlap. Keep `README.md` and `docs/` (API, configuration, deployment, model card), and move the presentation material to `docs/presentation/`.
+- [x] **6.3 Fix `docs/API.md`** so it matches the actual endpoints and response formats (OpenAPI at `/docs` is the source of truth).
+- [x] **6.4 Add a model card** (`docs/MODEL_CARD.md`) covering data, metrics, threshold, limitations and intended use.
+- [x] **6.5 Recreate the EDA script.** `docs/eda/*.png` exist, but the script that generated them is missing. Add `notebooks/eda.ipynb` or `scripts/eda.py`.
+
+### Phase 6 results (done 2026-12-01)
+
+- **6.1 README rewritten:** what exists, real metrics with confidence intervals, a quick start (its PowerShell example was run against the API, and the transaction is flagged), project structure, development commands, documentation index and limitations. The false claims are gone: `/train`, encryption, Kubernetes, "100% pass rate".
+- **6.2 Consolidated docs:**
+  - `FINAL_SYSTEM_VALIDATION.md` and `DEPLOYMENT_CHECKLIST.md` deleted; they were superseded status reports, and git history keeps them.
+  - The presentations moved to `docs/presentation/`, each with a box of current v2.0 figures.
+  - The beginners guide moved to `docs/BEGINNERS_GUIDE.md`. About 20 inaccurate passages were rewritten: "XGBoost = 100 experts voting", SHAP examples with time and location features, old auth and rate-limit code, made-up figures like "1000+ req/s" and "95%+ detection", a `/train` endpoint and a database.
+  - The top level now has only `README.md` and `IMPROVEMENT_PLAN.md`.
+- **6.3 Reference docs rewritten from the code:**
+  - `docs/API.md` uses real responses captured from the container. Its claim that SHAP values add up to the score was checked numerically.
+  - `docs/CONFIGURATION.md` covers every setting, generated from `Config`.
+  - `docs/DEPLOYMENT.md` covers local, Compose and AWS, plus alerts, drift and model releases.
+- **6.4 `docs/MODEL_CARD.md`:** data, training choices, test metrics with 95% intervals (recall 72–87%), the comparison with v1.0, **measured latency** (about 7 ms per prediction, about 22,000 transactions/s per container in batches), limitations and ethical considerations.
+  - An earlier measurement of about 55 ms was caused by the client splitting headers and body into separate packets. Server-side timing confirmed about 4 ms.
+- **6.5 `scripts/eda.py`** regenerates 4 charts: the correlation heatmap, a PCA projection with fraud drawn on top (in the old chart it was hidden), amount by class, and SHAP importance.
+  - Finding: **24% of frauds are $0.90–$1.10 and 5.5% are $0** (card testing), against 5.8% and 0.6% of legitimate transactions.
+- **New doc-sync tests** (`tests/unit/test_docs.py`, 16 tests) check that:
+  - every API route is documented, and every documented route exists
+  - every setting is documented, and every documented setting exists
+  - every documented metric is exported
+  - every relative link in the docs resolves
+
+  Breaking an endpoint name or setting name in the docs in memory made them fail, as expected.
+- **Tests: 123 passed, 96% coverage.** Ruff and mypy are clean. `matplotlib` was added to the dev requirements.
 
 ## Phase 7 — Optional new features (after Phases 0–6)
 

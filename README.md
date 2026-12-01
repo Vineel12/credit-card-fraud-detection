@@ -1,327 +1,125 @@
-# 🔍 Fraud Detection System
+# Fraud Detection API
 
-> **Production-ready ML-powered fraud detection API with real-time processing, explainability, and cloud deployment**
+A credit-card fraud detection service: an **XGBoost** model trained on the Kaggle credit-card dataset, served by **FastAPI** with **SHAP** explanations, Prometheus metrics, drift monitoring, Docker and an AWS (ECS Fargate) Terraform setup.
 
-[![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.104+-green.svg)](https://fastapi.tiangolo.com/)
-[![Docker](https://img.shields.io/badge/Docker-Ready-blue.svg)](https://www.docker.com/)
-[![AWS](https://img.shields.io/badge/AWS-ECS-orange.svg)](https://aws.amazon.com/ecs/)
-[![Tests](https://img.shields.io/badge/Tests-Passing-green.svg)](#testing)
+On a held-out test set the model catches **81% of frauds (80 of 99) with 95% precision**: 4 false alarms among 56,863 legitimate transactions. A single prediction takes **about 7 ms**.
 
-## 🎯 Overview
+## Contents
 
-This fraud detection system provides **real-time transaction analysis** using advanced machine learning models with SHAP explainability. The project has been **completely restructured** from a monolithic 12,660+ line Jupyter notebook into a **production-ready, modular architecture** with enterprise-grade features.
+- [What's in it](#whats-in-it)
+- [Quick start](#quick-start)
+- [Model performance](#model-performance)
+- [Project structure](#project-structure)
+- [Development](#development)
+- [Documentation](#documentation)
+- [Limitations](#limitations)
 
-### ✨ Key Features
+## What's in it
 
-- 🤖 **Advanced ML Pipeline**: XGBoost with SHAP explainability
-- ⚡ **Real-time API**: Sub-100ms prediction latency via FastAPI
-- 🔍 **Model Explainability**: SHAP-powered feature importance analysis
-- 📊 **Comprehensive Monitoring**: Prometheus metrics + health checks
-- 🔒 **Enterprise Security**: Authentication, encryption, audit logging
-- 🚀 **Cloud Native**: Docker + AWS ECS deployment ready
-- 📈 **Auto-scaling**: Dynamic scaling based on load
-- 🎛️ **Production Ready**: Health checks, graceful shutdown, error handling
-- 🧪 **Fully Tested**: Comprehensive test suite with 100% pass rate
+| Area | What it does |
+|---|---|
+| **Model** | XGBoost on 29 features (`V1`–`V28`, `Amount`). Stratified train/validation/test split, early stopping on PR-AUC, decision threshold chosen on validation and saved with the model, native JSON model format (no pickles) |
+| **API** | `/api/v1/predict`, `/predict/batch` (up to 1000), `/explain` (SHAP top features), `/health/*`, `/metrics/`. Validates input (rejects NaN, unknown fields and negative amounts) |
+| **Security** | Optional API key (`X-API-Key`, kept in a secret store on AWS), per-client rate limiting, CORS and trusted hosts from config, security headers, no error details or secrets in responses |
+| **Observability** | JSON logs with a request ID on every line; an audit log of every prediction; Prometheus metrics; PSI data-drift detection; 8 alert rules; a Grafana dashboard |
+| **Deployment** | Multi-stage Docker image (non-root), `compose.yaml` (API + Prometheus + Grafana), Terraform for AWS ECS Fargate behind an HTTPS load balancer |
+| **Quality** | 120+ tests (96% coverage) using a tiny synthetic model, so no dataset is needed; ruff and mypy; pre-commit hooks; GitHub Actions CI |
 
-## 🏗️ System Architecture
+## Quick start
 
-```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Load Balancer │ -> │   FastAPI App   │ -> │   ML Pipeline   │
-│    (ALB/Nginx)  │    │   (13 Routes)   │    │   (XGBoost)     │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
-         │                       │                       │
-         v                       v                       v
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Monitoring    │    │   Security      │    │   SHAP          │
-│ (Prometheus)    │    │  Middleware     │    │ Explainer       │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
+Requires Python 3.11+ (developed and tested on 3.13). Commands are for PowerShell on Windows. On macOS or Linux, use `.venv/bin/python`.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe tasks.py install                  # dependencies + pre-commit hook
 ```
 
-### 📁 Project Structure
+Download `creditcard.csv` from [Kaggle](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) into `data/raw/`, then:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.train                      # about 15 s; writes models/ and reports/
+.\.venv\Scripts\python.exe tasks.py serve                    # http://localhost:8000/docs
+```
+
+Try it from a second terminal. This transaction has extreme values for the model's most important features, so it is flagged (`is_fraud: True`, probability about 0.995):
+
+```powershell
+$tx = @{ Time = 0; Amount = 1.0 }; 1..28 | ForEach-Object { $tx["V$_"] = 0.0 }
+$tx.V14 = -9; $tx.V4 = 6; $tx.V10 = -6; $tx.V12 = -8
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/predict -ContentType "application/json" -Body ($tx | ConvertTo-Json)
+```
+
+Or run the full stack with monitoring:
+
+```powershell
+docker compose up --build -d     # API :8000, Prometheus :9090, Grafana :3000 (admin/admin)
+```
+
+## Model performance
+
+Model `v2.0`, test split (56,962 transactions, never used for training or tuning), threshold 0.774:
+
+| PR-AUC | ROC-AUC | Precision | Recall | F1 | Caught / false alarms / missed |
+|---|---|---|---|---|---|
+| **0.881** | 0.975 | **0.952** | **0.808** | 0.874 | 80 / 4 / 19 |
+
+With 99 test frauds, recall has a 95% confidence interval of 72–87%. The [model card](docs/MODEL_CARD.md) has the details, limitations and how this compares with v1.0: precision rose from 0.24 to 0.95, after an early-stopping bug was found and fixed.
+
+## Project structure
 
 ```
-fraud-detection-v2/
 ├── src/
-│   ├── api/
-│   │   ├── main.py           # FastAPI application
-│   │   ├── routes/           # API endpoint definitions
-│   │   ├── middleware/       # Security & logging middleware
-│   │   └── dependencies.py   # Dependency injection
-│   ├── models/
-│   │   └── fraud_detector.py # XGBoost + SHAP ML pipeline
-│   └── utils/
-│       └── config.py         # Configuration management
+│   ├── api/              FastAPI app: main.py, routes/, middleware/, schemas, auth + rate limiting, audit log
+│   ├── models/           FraudDetector (train/predict/explain/save/load), evaluation metrics, features
+│   ├── monitoring/       PSI drift detection
+│   ├── utils/            Settings (pydantic-settings), JSON logging
+│   └── train.py          Training CLI: python -m src.train --help
+├── tests/                unit/ and api/ tests (pytest)
+├── scripts/              eda.py (charts), experiment_training_setup.py
+├── reports/              Training reports and experiment results
+├── docs/                 API, configuration, deployment, model card, EDA, presentation
 ├── deployment/
-│   ├── docker/               # Docker containers
-│   └── aws/                  # AWS ECS deployment
-├── tests/                    # Comprehensive test suite
-├── docs/                     # API documentation
-└── data/                     # Training datasets
+│   ├── monitoring/       Prometheus config + alert rules, Grafana dashboard
+│   └── aws/              Terraform (ECS Fargate) and deploy.sh
+├── Dockerfile, compose.yaml, .dockerignore
+├── pyproject.toml        pytest, coverage, ruff, mypy settings
+├── tasks.py              Task runner: install, train, serve, test, lint, check, docker
+└── IMPROVEMENT_PLAN.md   The step-by-step plan this version was built from, with results per phase
 ```
 
-## 🚀 Quick Start
+Not in git: `data/` (dataset), `models/` (regenerate with `python -m src.train`), `logs/`, `.env`.
 
-### Prerequisites
-- Python 3.10+
-- Docker (optional)
-- 8GB+ RAM recommended
+## Development
 
-### 1. Installation
-
-```bash
-# Clone repository
-git clone <repository-url>
-cd fraud-detection-v2
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Set up environment
-cp .env.example .env
+```powershell
+.\.venv\Scripts\python.exe tasks.py check      # lint + format check + mypy + tests (what CI runs)
+.\.venv\Scripts\python.exe tasks.py test       # tests with coverage
+.\.venv\Scripts\python.exe tasks.py format     # auto-fix lint + format
 ```
 
-### 2. Run the API
+Retrain with different settings, for example a business-cost threshold:
 
-```bash
-# Start the development server
-python -m uvicorn src.api.main:app --reload --host 0.0.0.0 --port 8000
-
-# Or use Docker
-docker-compose up --build
+```powershell
+.\.venv\Scripts\python.exe -m src.train --version v2.1 --threshold-strategy cost --cost-fn 200 --cost-fp 5
 ```
 
-### 3. Access the API
-
-- **API Documentation**: http://localhost:8000/docs
-- **Health Check**: http://localhost:8000/health
-- **Metrics**: http://localhost:8000/metrics
-
-## 🔌 API Endpoints
-
-### Core Endpoints
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/predict` | POST | Single transaction prediction |
-| `/predict/batch` | POST | Batch transaction processing |
-| `/explain` | POST | SHAP explanation for predictions |
-| `/train` | POST | Retrain model with new data |
-
-### Management Endpoints
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/health` | GET | System health status |
-| `/health/detailed` | GET | Detailed health diagnostics |
-| `/metrics` | GET | Prometheus metrics |
-| `/model/info` | GET | Model metadata |
-| `/model/performance` | GET | Model performance metrics |
-
-### Example Usage
-
-```python
-import requests
-
-# Single prediction
-response = requests.post("http://localhost:8000/predict", json={"features": [1.2, -0.5, 0.8, ...]})
-result = response.json()
-print(f"Fraud probability: {result['fraud_probability']:.4f}")
-
-# Get explanation
-response = requests.post("http://localhost:8000/explain", json={"features": [1.2, -0.5, 0.8, ...]})
-explanation = response.json()
-```
-
-## 🧪 Testing
-
-The system includes a comprehensive test suite covering all components:
-
-```bash
-# Run all tests
-python test_system.py
-
-# Run specific test categories
-python -m pytest tests/unit/         # Unit tests
-python -m pytest tests/integration/  # Integration tests
-python -m pytest tests/api/         # API tests
-```
-
-**✅ All tests currently passing with 100% success rate**
-
-## 📊 Model Performance
-
-| Metric | Value |
-|--------|-------|
-| **ROC-AUC** | ~0.99+ |
-| **Precision** | ~0.85+ |
-| **Recall** | ~0.88+ |
-| **F1-Score** | ~0.86+ |
-| **Prediction Latency** | <100ms |
-
-### Dataset Statistics
-- **Total Transactions**: 284,807
-- **Fraud Rate**: 0.1727%
-- **Features**: 30 (V1-V28, Amount, Time)
-
-## 🐳 Docker Deployment
-
-### Local Development
-
-```bash
-# Build and run
-docker-compose up --build
-
-# Scale services
-docker-compose up --scale api=3
-```
-
-### Production Deployment
-
-```bash
-# Build production image
-docker build -f deployment/docker/Dockerfile.prod -t fraud-detection:latest .
-
-# Deploy to AWS ECS
-aws ecs update-service --cluster fraud-detection --service api --force-new-deployment
-```
-
-## ☁️ AWS ECS Deployment
-
-The system is ready for AWS ECS deployment with:
-
-- **Auto-scaling**: Based on CPU/memory usage
-- **Load Balancing**: Application Load Balancer
-- **Health Checks**: ECS health monitoring
-- **Logging**: CloudWatch integration
-- **Secrets**: AWS Secrets Manager
-
-See `deployment/aws/` for complete deployment scripts.
-
-## 📈 Monitoring & Observability
-
-### Prometheus Metrics
-- Request/response metrics
-- Model performance metrics
-- System resource usage
-- Business metrics (fraud detection rate)
-
-### Health Checks
-- `/health` - Basic health status
-- `/health/detailed` - Comprehensive diagnostics
-- Model availability and performance
-- Database connectivity
-
-### Logging
-- Structured JSON logging
-- Request/response audit trail
-- Error tracking and alerting
-- Performance monitoring
-
-## 🔒 Security Features
-
-- **Authentication**: API key-based authentication
-- **Rate Limiting**: Request rate limiting per client
-- **Input Validation**: Comprehensive request validation
-- **Security Headers**: CORS, CSP, security headers
-- **Audit Logging**: Complete audit trail
-- **Data Encryption**: In-transit and at-rest encryption
-
-## 📖 Documentation
-
-- **API Docs**: Automatic OpenAPI/Swagger documentation at `/docs`
-- **Technical Docs**: Detailed documentation in `docs/`
-- **Deployment Guide**: Step-by-step deployment instructions
-- **Configuration Guide**: Complete configuration reference
-
-## 🔧 Configuration
-
-The system uses environment-based configuration:
-
-```bash
-# Core settings
-API_HOST=0.0.0.0
-API_PORT=8000
-DEBUG=false
-
-# Model settings
-MODEL_RETRAIN_INTERVAL=24h
-PREDICTION_THRESHOLD=0.5
-
-# AWS settings
-AWS_REGION=us-east-1
-ECS_CLUSTER=fraud-detection
-
-# Monitoring
-PROMETHEUS_ENABLED=true
-LOG_LEVEL=INFO
-```
-
-## 🛠️ Development
-
-### Setting up Development Environment
-
-```bash
-# Install development dependencies
-pip install -r requirements-dev.txt
-
-# Set up pre-commit hooks
-pre-commit install
-
-# Run tests in watch mode
-pytest-watch
-```
-
-### Adding New Features
-
-1. Create feature branch
-2. Add tests first (TDD)
-3. Implement feature
-4. Update documentation
-5. Submit pull request
-
-## 📊 Performance Optimization
-
-The system is optimized for production use:
-
-- **Async FastAPI**: Non-blocking request handling
-- **Model Caching**: In-memory model caching
-- **Batch Processing**: Efficient batch predictions
-- **Connection Pooling**: Database connection optimization
-- **Compression**: Response compression
-- **CDN Ready**: Static asset optimization
-
-## 🔮 Future Enhancements
-
-- **Real-time Streaming**: Kafka/Kinesis integration
-- **Advanced Models**: Deep learning models
-- **A/B Testing**: Model comparison framework
-- **AutoML**: Automated model optimization
-- **Multi-tenant**: Support for multiple clients
-- **GraphQL API**: Alternative API interface
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit changes (`git commit -m 'Add amazing feature'`)
-4. Push to branch (`git push origin feature/amazing-feature`)
-5. Open Pull Request
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 📞 Support
-
-For questions, issues, or support:
-
-1. Check the [documentation](docs/)
-2. Review [API documentation](http://localhost:8000/docs)
-3. Check existing [issues](https://github.com/your-repo/issues)
-4. Create new issue with detailed description
-
----
-
-**🎉 Ready to detect fraud at scale? Start the API and begin processing transactions!**
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/API.md](docs/API.md) | Endpoints, request and response examples, errors, headers, metrics |
+| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Every setting and environment variable |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Local, Docker Compose and AWS; alerts; drift; releasing a model |
+| [docs/MODEL_CARD.md](docs/MODEL_CARD.md) | Data, training, performance, limitations, intended use |
+| [docs/eda/](docs/eda/README.md) | Exploratory charts (`python scripts/eda.py`) |
+| [docs/BEGINNERS_GUIDE.md](docs/BEGINNERS_GUIDE.md) | The concepts behind the project, explained from scratch |
+| [docs/presentation/](docs/presentation/) | Presentation outlines |
+| [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) | Review findings and what changed in each phase |
+
+## Limitations
+
+- `V1`–`V28` are anonymised PCA features that exist only in this dataset. A real deployment needs the original features and a retrained model.
+- The data covers 2 days, and the split is random rather than by time, so the scores above are likely optimistic for future traffic.
+- Probabilities are not calibrated: use `is_fraud`, or compare the score with the threshold.
+- Rate limits, metrics and drift windows are kept per process. Scale with more containers, not more workers.
+- The AWS Terraform passes `terraform validate` but has not been applied to a real account yet.
