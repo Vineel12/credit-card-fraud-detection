@@ -6,7 +6,9 @@ pydantic-settings>=2.7
 numpy>=2.1
 pandas>=2.2.3
 scikit-learn>=1.5.2
-xgboost>=2.1.2
+# Linux (Docker, CI): CPU-only build without the ~400 MB NVIDIA NCCL library
+xgboost>=2.1.2; sys_platform != "linux"
+xgboost-cpu>=2.1.2; sys_platform == "linux"
 shap>=0.46
 joblib>=1.4
 prometheus-client>=0.21

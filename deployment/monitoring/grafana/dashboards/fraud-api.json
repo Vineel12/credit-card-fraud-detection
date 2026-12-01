@@ -126,7 +126,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(rate(api_requests_total{status_code=~\"5..\"}[5m])) / clamp_min(sum(rate(api_requests_total[5m])), 1e-9)",
+          "expr": "(sum(rate(api_requests_total{status_code=~\"5..\"}[5m])) or vector(0)) / clamp_min(sum(rate(api_requests_total[5m])), 1e-9)",
           "legendFormat": ""
         }
       ],
@@ -725,7 +725,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(rate(api_requests_total{status_code=\"429\"}[5m]))",
+          "expr": "sum(rate(api_requests_total{status_code=\"429\"}[5m])) or vector(0)",
           "legendFormat": "429/s"
         }
       ],

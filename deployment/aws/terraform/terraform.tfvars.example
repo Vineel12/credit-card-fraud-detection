@@ -1,0 +1,21 @@
+# Copy to terraform.tfvars and adjust. All values are optional.
+
+aws_region   = "us-east-1"
+project_name = "fraud-detection"
+
+# HTTPS: request a certificate in ACM for your domain, then point a DNS CNAME
+# at the `api_url` output. Strongly recommended - without it the API key is
+# sent in clear text.
+# certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/..."
+
+# Restrict who can reach the API (default: everyone)
+# allowed_ingress_cidrs = ["203.0.113.0/24"]
+
+# Private subnets + NAT gateway (about $32/month extra)
+# use_nat_gateway = true
+
+desired_count = 2
+min_capacity  = 2
+max_capacity  = 6
+cpu           = 512
+memory        = 1024

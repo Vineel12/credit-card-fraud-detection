@@ -163,10 +163,10 @@
 - [x] **5.3 Make docker-compose work.** It references files that don't exist: `Dockerfile.fraud-api`, `nginx.conf`, `prometheus.yml`, `grafana/*`, `init-scripts/`. It also hard-codes passwords, sets `DATABASE_URL` and `ENABLE_HTTPS`, which the app ignores, and uses Kafka/Zookeeper, which the app doesn't use. Fix: a slim compose (API + Prometheus + Grafana), then add other services only when they're actually used.
 - [x] **5.4 Fix the Prometheus alert rules.** `fraud_detection_rules.yml` refers to metrics the app never exports (`fraud_predictions_fraud_total`, `fraud_api_response_latency_seconds_bucket`, `fraud_api_errors_total`).
 - [x] **5.5 Add a Grafana dashboard JSON** covering request rate, latency p95, fraud rate and error rate.
-- [ ] **5.6 Fix the AWS scripts.** `setup-infrastructure.sh` creates subnets with no route table, so there's no internet access. Its security group opens port 8000 to `0.0.0.0/0`, the listener is HTTP only, and no ECS service is ever created. Better options: Terraform or AWS CDK, or a simpler target such as Render, Fly.io or Railway for a demo.
+- [x] **5.6 Fix the AWS scripts.** `setup-infrastructure.sh` creates subnets with no route table, so there's no internet access. Its security group opens port 8000 to `0.0.0.0/0`, the listener is HTTP only, and no ECS service is ever created. Better options: Terraform or AWS CDK, or a simpler target such as Render, Fly.io or Railway for a demo.
 - [x] **5.7 Monitor drift.** `drift_threshold` is configured but unused. Add a PSI or KS check on incoming features and scores against the training distribution, exported as a metric.
 
-### Phase 5 results (done 2026-12-01, except 5.6)
+### Phase 5 results (done 2026-12-01)
 
 - **New layout:** `Dockerfile` and `compose.yaml` are at the repo root. Monitoring config is in `deployment/monitoring/{prometheus,grafana}`. The old `deployment/docker/` and `prometheus/` folders were removed. CI and `tasks.py` were updated to match.
 - **5.1** `.dockerignore` is an allow-list: only `src/`, `requirements.txt` and native model files (`models/model_*.json`, `metadata_*.json`) are sent to the build.
@@ -177,7 +177,22 @@
 - **5.7** Drift monitoring (`src/monitoring/drift.py`): training stores 10-quantile reference bins for every feature (train split) and for scores (validation split) in the model metadata. The API keeps the last `DRIFT_WINDOW_SIZE` (1000) requests and exports `fraud_feature_psi{feature}`, `fraud_score_psi` and `fraud_drift_window_samples` once `DRIFT_MIN_SAMPLES` (200) is reached. A summary is in `/metrics/health-metrics`. Models without a reference, such as v1.0, run with drift monitoring off. v2.0 was retrained to add its reference; its metrics are identical (training is deterministic).
   - Note: 90% of validation scores are below 2e-5, so **score PSI mostly tracks legitimate traffic**. Shifts in the fraud tail are covered by the flag-rate alert.
 - **Tests: 107 passed, 96% coverage.** Ruff and mypy are clean.
-- ⚠️ **Not verified yet:** the Docker image build and the running compose stack. The Docker daemon (Docker Desktop) was not running.
+- **Stack verified with Docker Desktop:**
+  - **Image:** builds and runs as non-root. It was 1.3 GB because XGBoost on Linux pulls in a GPU library (NVIDIA NCCL), so Linux now installs the official CPU-only `xgboost-cpu` package (platform marker in `requirements.txt`), bringing the image to **760 MB**.
+  - **API container:** healthy. Batch, single predict and explain all returned 200 with 300 real transactions.
+  - **Prometheus:** target up, all 8 rules loaded and healthy, none firing. Prediction, latency and drift metrics are present (score PSI about 0.08 on that oversampled-fraud sample).
+  - **Grafana:** datasource OK, dashboard provisioned, all 15 panel queries run without errors. Two panels showed "No data" when there were no 5xx/429 responses; fixed with `or vector(0)`.
+  - **Logs:** JSON container logs with request IDs. The audit log persists in the `api_logs` volume.
+- **5.6 AWS with Terraform** (`deployment/aws/terraform/`, see its README) replaces the three broken scripts:
+  - **Network:** a VPC across 2 AZs with a working internet route. Tasks run in public subnets by default, or in private subnets behind a NAT gateway with `use_nat_gateway`.
+  - **Security groups:** the ALB accepts 80/443; tasks accept port 8000 **from the ALB only**.
+  - **ALB:** HTTPS when `certificate_arn` is set, with HTTP redirecting to it. The health check is `/health/ready`, and `/metrics` is blocked from the internet.
+  - **ECR:** immutable SHA tags, scan on push, keeps the last 20 images.
+  - **ECS Fargate:** a service with circuit-breaker rollback and CPU autoscaling between 2 and 6 tasks.
+  - **Secrets and IAM:** the API key is generated into Secrets Manager. IAM is least privilege: the task role has no permissions.
+  - **Logs:** the audit log goes to CloudWatch (stdout), and `FORWARDED_ALLOW_IPS` makes rate limiting see real client IPs.
+  - `deployment/aws/deploy.sh` creates ECR, builds and pushes the image tagged with the git SHA, then runs `terraform apply` (which asks before changing anything) and waits for the service to be stable.
+  - ⚠️ **Not validated:** Terraform isn't installed here, so `terraform validate` hasn't run, and nothing has been applied to a real AWS account.
 
 ## Phase 6 — Documentation clean-up
 
