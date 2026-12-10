@@ -7,6 +7,7 @@ Tasks:
   train      train a model             (extra args go to `python -m src.train`)
   retrain    retrain with analyst feedback, promote only if better (`python -m src.retrain`)
   serve      run the API with reload   (http://localhost:8000/docs)
+  dashboard  run the Streamlit dashboard (http://localhost:8501; API must be running)
   test       run tests with coverage   (extra args go to pytest)
   lint       ruff check + format check
   format     auto-fix lint issues and format the code
@@ -39,6 +40,10 @@ def train(args):
 
 def retrain(args):
     run(PY, "-m", "src.retrain", *args)
+
+
+def dashboard(args):
+    run(PY, "-m", "streamlit", "run", "dashboard/app.py", *args)
 
 
 def serve(args):
@@ -78,6 +83,7 @@ TASKS = {
     "train": train,
     "retrain": retrain,
     "serve": serve,
+    "dashboard": dashboard,
     "test": test,
     "lint": lint,
     "format": format_code,

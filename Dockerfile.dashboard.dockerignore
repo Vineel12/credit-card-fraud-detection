@@ -1,0 +1,5 @@
+# Build context for Dockerfile.dashboard: only the dashboard code and its requirements.
+*
+!dashboard/
+!requirements-dashboard.txt
+**/__pycache__

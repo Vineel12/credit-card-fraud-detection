@@ -6,6 +6,7 @@
 #   API         http://localhost:8000/docs
 #   Prometheus  http://localhost:9090        (alerts: /alerts)
 #   Grafana     http://localhost:3000        (dashboard "Fraud Detection API")
+#   Dashboard   http://localhost:8501        (score, review queue, monitoring)
 #
 # Settings come from .env if present (see .env.example).
 
@@ -32,6 +33,23 @@ services:
       # Models from this folder (read-write for models/registry.json): versions you
       # train or activate on the host are picked up without rebuilding the image
       - ./models:/app/models
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.dashboard
+    image: fraud-dashboard:latest
+    environment:
+      FRAUD_API_URL: http://api:8000
+      FRAUD_API_KEY: ${API_KEY:-}
+      # Set ADMIN_API_KEY to also show the Models tab
+      FRAUD_ADMIN_KEY: ${ADMIN_API_KEY:-}
+    ports:
+      # Bound to localhost only: the dashboard has no login of its own
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      - api
     restart: unless-stopped
 
   # Retraining with analyst feedback - runs on demand, not as part of `up`:

@@ -11,8 +11,9 @@ Calibrators are stored as plain JSON in the model metadata (no pickles).
 from typing import Any, Dict
 
 import numpy as np
+from scipy.optimize import minimize
+from scipy.special import expit, log_expit
 from sklearn.isotonic import IsotonicRegression
-from sklearn.linear_model import LogisticRegression
 
 _EPS = 1e-12
 METHODS = ("platt", "isotonic", "none")
@@ -23,16 +24,34 @@ def _logit(p: np.ndarray) -> np.ndarray:
     return np.log(p / (1 - p))
 
 
+def _fit_platt(z: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """Unregularised maximum-likelihood fit of p' = sigmoid(a * z + b).
+
+    Done directly (2 parameters) rather than via LogisticRegression, whose
+    regularisation arguments are being renamed across scikit-learn versions.
+    """
+    y = np.asarray(y, dtype=float)
+
+    def loss_and_grad(params: np.ndarray) -> tuple[float, np.ndarray]:
+        a, b = params
+        t = a * z + b
+        # -log-likelihood, computed stably: log(sigmoid(t)) and log(1 - sigmoid(t)) = log(sigmoid(-t))
+        loss = -np.sum(y * log_expit(t) + (1 - y) * log_expit(-t))
+        residual = expit(t) - y
+        return float(loss), np.array([np.sum(residual * z), np.sum(residual)])
+
+    result = minimize(loss_and_grad, x0=np.array([1.0, 0.0]), jac=True, method="L-BFGS-B")
+    return float(result.x[0]), float(result.x[1])
+
+
 def fit_calibrator(raw_scores: np.ndarray, y_true: np.ndarray, method: str = "platt") -> Dict[str, Any]:
     """Fit a calibrator on (validation) raw scores and labels."""
     if method == "none":
         return {"method": "none"}
     if method == "platt":
         # Logistic regression on the log-odds: p' = sigmoid(a * logit(p) + b).
-        # Effectively unregularised (large C): only 2 parameters are fitted.
-        lr = LogisticRegression(C=1e6, max_iter=1000)
-        lr.fit(_logit(raw_scores).reshape(-1, 1), y_true)
-        return {"method": "platt", "a": float(lr.coef_[0, 0]), "b": float(lr.intercept_[0])}
+        a, b = _fit_platt(_logit(raw_scores), y_true)
+        return {"method": "platt", "a": a, "b": b}
     if method == "isotonic":
         iso = IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0)
         iso.fit(raw_scores, y_true)

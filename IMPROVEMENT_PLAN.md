@@ -249,7 +249,7 @@
 
 ## Phase 7 — Optional new features (after Phases 0–6)
 
-- [ ] **7.1 Streamlit (or React) dashboard:** score a transaction, show SHAP waterfall charts, live fraud-rate charts.
+- [x] **7.1 Streamlit (or React) dashboard:** score a transaction, show SHAP waterfall charts, live fraud-rate charts.
 - [x] **7.2 Database:** store predictions and analyst feedback (confirmed fraud / false alarm) for retraining.
 - [x] **7.3 Retraining pipeline:** a scheduled job, or a protected `/admin/retrain` endpoint, that trains a new version, compares it to the current model, and promotes it only if it is better.
 - [x] **7.4 Model registry and hot reload:** load a model version without restarting; A/B or shadow testing between versions.
@@ -312,6 +312,26 @@ Scope chosen 2026-12-10: the feedback loop (7.2, 7.4, 7.3), the dashboard (7.1) 
 - **Demo on the real stack:** 250 real transactions were scored and labelled with their true class, 50 of them from the test split. The retrain service **dropped 53 as leaking** (the 50, plus 3 training rows identical to evaluation rows) and trained v2.2 on 198 labels. v2.2 scored test PR-AUC 0.8763 against v2.1's 0.8789, so it was **rejected**, correctly: the extra labels duplicated v2.1's training data, so no gain was possible. v2.1 kept serving. The demo labels and report were removed afterwards; the registry history still shows the rejection.
   - The recent-feedback check was skipped in the demo, because all labels arrived in one batch and the newest slice had no fraud.
 - **Finding (data quality):** the dataset has **1,081 exact duplicate rows**. 3.8% of test rows, including 5 of the 99 test frauds, have an identical twin in training. Excluding them, v2.1's test PR-AUC is **0.872 instead of 0.879**. Model card updated. **Follow-up:** remove duplicates before splitting in `src.train`.
+
+**7.1 Streamlit dashboard (done 2026-12-10)**
+- `dashboard/` talks to the API over HTTP only, so it works against local, Compose or AWS deployments. It has four tabs:
+  - **Score:** example or pasted transaction → a decision banner, the probability, and a **SHAP waterfall** (baseline → top features → "other features" → model score, in log-odds). There are buttons to record the true outcome, and CSV upload scores up to 1,000 rows with a download of the results.
+  - **Review queue:** flagged, unreviewed transactions, with *Confirm fraud* / *Not fraud* and an optional note.
+  - **Monitoring:** model, scored count, flag rate, scoring time, score PSI and a per-feature PSI chart (0.1 / 0.2 bands), test metrics from training, and the model vs. analyst verdicts.
+  - **Models:** only with `FRAUD_ADMIN_KEY`; lists versions with metrics and history, and activates a version.
+- **Packaging:** `Dockerfile.dashboard` (non-root, Streamlit health check, toolbar hidden). Compose has a `dashboard` service on `127.0.0.1:8501`, with no login of its own, hence localhost only. CI also builds the dashboard image, and there is a `tasks.py dashboard` task.
+- **Tests:** 13 new.
+  - The client is tested against the real app; the waterfall must add up exactly to the model's raw score.
+  - Streamlit `AppTest` UI tests cover all tabs, scoring, feedback, the admin-only tab and an unreachable API.
+  - 191 pass in the dev container; ruff and mypy are clean.
+- **Checked by hand in the browser** against the running stack, which surfaced polish fixes:
+  - truncated labels and buttons
+  - Vega hiding every other feature name (V14, the biggest driver, had no label)
+  - a "Saved" message that disappeared on rerun
+
+  On real traffic, the Monitoring tab showed V1 PSI 1.55, because the demo sample came from the first hours of day 1. That is drift detection working as intended.
+- **Calibration fix found along the way:** scikit-learn 1.10 deprecates `LogisticRegression(C=...)`, and 1.9 deprecates `penalty`. Platt scaling is now a direct 2-parameter maximum-likelihood fit (SciPy). On v2.1's validation data it gives the same `a`, a slightly *better* likelihood (sklearn's solver stopped early), the same test log loss to 6 decimals, and identical decisions.
+- The test data written to the local prediction store during this work (308 predictions, 2 verdicts) was removed afterwards.
 
 ---
 

@@ -1,0 +1,5 @@
+# Streamlit dashboard (dashboard/app.py). Talks to the API over HTTP only.
+streamlit>=1.40
+httpx>=0.27
+pandas>=2.2.3
+altair>=5.4

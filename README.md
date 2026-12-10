@@ -21,6 +21,7 @@ On a held-out test set the model catches **84% of frauds (83 of 99) with 90% pre
 | **Model** | XGBoost on 29 features (`V1`–`V28`, `Amount`), chosen over 4 alternatives by cross-validation and tuned with Optuna. Stratified train/validation/test split, early stopping on PR-AUC, Platt-calibrated probabilities, decision threshold chosen on validation and saved with the model, native JSON model format (no pickles), optional MLflow tracking |
 | **API** | `/api/v1/predict`, `/predict/batch` (up to 1000), `/explain` (SHAP top features), `/health/*`, `/metrics/`. Validates input (rejects NaN, unknown fields and negative amounts) |
 | **Security** | Optional API key (`X-API-Key`, kept in a secret store on AWS), per-client rate limiting, CORS and trusted hosts from config, security headers, no error details or secrets in responses |
+| **Dashboard** | Streamlit app (`docker compose up`, http://localhost:8501): score a transaction with a SHAP waterfall of *why*, a review queue where analysts confirm or correct decisions, monitoring (flag rate, drift per feature, model vs. analysts) and, with the admin key, model switching |
 | **Feedback loop** | Every prediction stored (SQLite). Analysts confirm or correct decisions via the API. `python -m src.retrain` trains a candidate with those labels and promotes it only if it beats the active model on the same held-out test set. Model versions switch **without a restart** (registry + hot reload, admin API) |
 | **Observability** | JSON logs with a request ID on every line; an audit log of every prediction; Prometheus metrics; PSI data-drift detection; 8 alert rules; a Grafana dashboard |
 | **Deployment** | Multi-stage Docker image (non-root), `compose.yaml` (API + Prometheus + Grafana), Terraform for AWS ECS Fargate behind an HTTPS load balancer |
@@ -53,7 +54,7 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/predict -Conten
 Or run the full stack with monitoring:
 
 ```powershell
-docker compose up --build -d     # API :8000, Prometheus :9090, Grafana :3000 (admin/admin)
+docker compose up --build -d     # API :8000, dashboard :8501, Prometheus :9090, Grafana :3000 (admin/admin)
 ```
 
 ## Model performance
@@ -75,6 +76,7 @@ The [model card](docs/MODEL_CARD.md) has the details and limitations. It also co
 ## Project structure
 
 ```
+├── dashboard/            Streamlit dashboard: app.py (UI), client.py (API client), charts.py
 ├── src/
 │   ├── api/              FastAPI app: main.py, routes/, middleware/, schemas, auth + rate limiting, audit log
 │   ├── models/           FraudDetector (train/predict/explain/save/load), evaluation metrics, features

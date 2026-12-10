@@ -16,7 +16,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 git \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt requirements-dev.txt requirements-ml.txt /tmp/req/
+COPY requirements.txt requirements-dev.txt requirements-ml.txt requirements-dashboard.txt /tmp/req/
 RUN pip install --no-cache-dir --disable-pip-version-check -r /tmp/req/requirements-ml.txt
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

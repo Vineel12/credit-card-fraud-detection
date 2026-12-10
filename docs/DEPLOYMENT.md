@@ -24,6 +24,7 @@ docker compose up --build -d
 |---|---|---|
 | API | http://localhost:8000/docs | Reads `.env` if present |
 | Prometheus | http://localhost:9090 | Alerts at `/alerts`. Bound to localhost only |
+| Dashboard | http://localhost:8501 | Score and explain transactions, review queue, monitoring. Set `ADMIN_API_KEY` to also get the Models tab. Bound to localhost: it has no login of its own |
 | Grafana | http://localhost:3000 | Log in as `admin` / `GRAFANA_ADMIN_PASSWORD` (default `admin`). The "Fraud Detection API" dashboard opens as the home page |
 
 ```powershell
