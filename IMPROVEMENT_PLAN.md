@@ -39,7 +39,7 @@
 
 ### Phase 0 results (done 2026-12-01)
 
-- Git repo created on `main`. Commit `4fd589c` is the untouched baseline, so anything deleted can be restored from it.
+- Git repo created on `main`. Commit `c8e8a09` is the baseline, so anything deleted can be restored from it. (Its ID was `4fd589c` before the 2026-12-10 history clean-up, which also removed the original `*_output.txt` files from it; the untouched original is in the local backup bundle.)
 - `.gitignore` rewritten. `.gitattributes` added so `.sh` files and the Dockerfile keep LF line endings.
 - The dataset is now at `data/raw/creditcard.csv`, and the scripts read it via `config.data_dir`.
 - `requirements.txt` (runtime) and `requirements-dev.txt` (+pytest, httpx) use minimum versions. `requirements.lock.txt` holds the exact versions verified on Python 3.13.12 (numpy 2.5.5, pandas 3.1.2, scikit-learn 1.9.1, xgboost 3.4.1, shap 0.54.1, fastapi 0.165.0, pydantic 2.14.4).
@@ -275,7 +275,7 @@
 
 ## Pre-push review (2026-12-10)
 
-### Git history scan (all 12 commits, including the baseline `4fd589c`)
+### Git history scan (all 12 commits at the time, including the baseline, then `4fd589c`)
 
 | Checked for | Result |
 |---|---|
@@ -287,12 +287,23 @@
 
 Nothing has been pushed (no remotes, no tags), so the history can still be cleaned without affecting anyone.
 
-**Proposed clean-up** (not done; it needs a decision):
+**Clean-up done (Option A, chosen by the user):**
 
-1. **Back up first:** `git bundle create ..\fraud-detection-full-history-2026-12-10.bundle --all`, then `git bundle verify`. The bundle stays local and is never pushed.
-2. **Option A (keeps the 12 phase commits):** use `git filter-repo` to remove the 7 original `*_output.txt` / `*_results.txt` files from every commit, replace the demo passwords with `***REMOVED***`, and remap the author email to your GitHub no-reply address. Commit hashes change, so the hashes quoted in this plan get updated afterwards.
-3. **Option B (simplest):** publish a single new commit of the current files on an orphan branch, authored with the no-reply address. No new tool is needed, but the phase-by-phase history is lost from the published version (it stays in the backup).
-4. Either way: rerun this scan on the result, set `git config user.email` to the no-reply address for future commits, and push only the cleaned branch.
+1. **Backup:** `..\fraud-detection-full-history-2026-12-10.bundle` (576 KB, all 13 commits including the review commit). Verified with `git bundle verify` and a test restore. It stays local and private, because it contains the original history.
+2. **Repo identity:** `user.email` is set to the GitHub no-reply address for this repository. The review commit was already made with it.
+3. **Rewrite** with `git filter-repo` 2.47.0:
+   - removed `debug_output.txt`, `test_output.txt`, `tests_result.txt`, `metrics_output.txt`, `simulation_results.txt`, `tuning_results.txt` and `debug_import.py` from every commit
+   - replaced the demo passwords, the `DB_PASSWORD` defaults, the `user:pass@` example URLs and the Windows username with `***REMOVED***` / `***USERNAME***` (which is why the table above shows those placeholders)
+   - set every author and committer email to the no-reply address
+
+   All 13 commits and their messages are kept; only the IDs changed (the baseline is now `c8e8a09`).
+4. **Verification on a fresh clone** (`git clone --no-local`, every object):
+   - 13 commits and 241 file versions scanned, including 7 binary files also decoded as UTF-16
+   - every author and committer is the no-reply address
+   - no usernames, Gmail addresses, demo passwords, keys, tokens, datasets or model files
+   - none of the 13 pre-rewrite commit IDs exist any more; no tags or notes
+   - the only 3 pattern hits were format strings in old `config.py` versions (`postgresql://{self.db_user}:{self.db_password}@...`), not credentials
+5. **Not pushed.** When you're ready: add the GitHub remote and push `main` only. Never push the backup bundle.
 
 ### Model checks
 
