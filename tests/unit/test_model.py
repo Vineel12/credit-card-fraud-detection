@@ -192,3 +192,21 @@ def test_legacy_v1_model_still_loads(test_config, tmp_path, synthetic_df):
 def test_missing_model_raises(test_config, tmp_path):
     with pytest.raises(FileNotFoundError):
         FraudDetector(test_config).load_model(tmp_path)
+
+
+def test_time_split_is_chronological(test_config, synthetic_df):
+    train, val, test = FraudDetector(test_config).split_data(synthetic_df, "time")
+    assert len(train) + len(val) + len(test) == len(synthetic_df)
+    assert train["Time"].max() <= val["Time"].min()
+    assert val["Time"].max() <= test["Time"].min()
+    assert len(train) == int(len(synthetic_df) * 0.6)
+
+
+def test_unknown_split_strategy_raises(test_config, synthetic_df):
+    with pytest.raises(ValueError, match="split strategy"):
+        FraudDetector(test_config).split_data(synthetic_df, "magic")
+
+
+def test_training_with_time_split(test_config, synthetic_df):
+    metrics = FraudDetector(test_config).train(synthetic_df, xgb_params={"n_estimators": 50}, split="time")
+    assert metrics["split_strategy"] == "time"

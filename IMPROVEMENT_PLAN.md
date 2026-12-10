@@ -270,3 +270,34 @@
 | 6 | 5 | Runnable Docker/compose stack with monitoring |
 | 7 | 6 | Honest, consolidated docs |
 | 8 | 7 | New features |
+
+---
+
+## Pre-push review (2026-12-10)
+
+### Git history scan (all 12 commits, including the baseline `4fd589c`)
+
+| Checked for | Result |
+|---|---|
+| Dataset (`*.csv`) | ✅ never committed |
+| Saved models (`*.joblib`, `models/`), `.env`, keys, Terraform state, MLflow store | ✅ never committed. The largest object in the whole history is a 108 KB chart |
+| Real credentials (AWS keys, private keys, tokens) | ✅ none |
+| **Demo passwords** | ⚠️ In the baseline and kept until they were removed in later phases: `***REMOVED***` and `***REMOVED***` (old `docker-compose.yml`), defaults `password` and `your-secret-api-key` (old `config.py`), example URLs like `postgresql://user:***REMOVED***@…` (old docs). They were never real secrets, and none is in the current files |
+| **Personal information** | ⚠️ The Windows username `***USERNAME***` appears in paths inside `debug_output.txt`, `test_output.txt` and `tests_result.txt`. These are in the baseline only: UTF-16 files that git treats as binary, so a plain text search misses them. ⚠️ **All 12 commits** carry a personal Gmail address as author and committer |
+
+Nothing has been pushed (no remotes, no tags), so the history can still be cleaned without affecting anyone.
+
+**Proposed clean-up** (not done; it needs a decision):
+
+1. **Back up first:** `git bundle create ..\fraud-detection-full-history-2026-12-10.bundle --all`, then `git bundle verify`. The bundle stays local and is never pushed.
+2. **Option A (keeps the 12 phase commits):** use `git filter-repo` to remove the 7 original `*_output.txt` / `*_results.txt` files from every commit, replace the demo passwords with `***REMOVED***`, and remap the author email to your GitHub no-reply address. Commit hashes change, so the hashes quoted in this plan get updated afterwards.
+3. **Option B (simplest):** publish a single new commit of the current files on an orphan branch, authored with the no-reply address. No new tool is needed, but the phase-by-phase history is lost from the published version (it stays in the backup).
+4. Either way: rerun this scan on the result, set `git config user.email` to the no-reply address for future commits, and push only the cleaned branch.
+
+### Model checks
+
+- **Test ROC-AUC:** v2.1 **0.977** (validation 0.980); v2.0 was 0.975. Note that ROC-AUC is a weak guide here: logistic regression scores 0.984 with far worse PR-AUC (0.74).
+- **Resampling:** none is used anywhere: no SMOTE, over- or undersampling, or sample weights in `src/`, `scripts/` or the requirements. Imbalance is handled by **class weighting** (`scale_pos_weight`), computed from training labels. Trees are fitted on train; early stopping, calibration and the threshold use validation; test is scored once.
+  - Minor exception: `compare_models.py` computes its class-weight ratio once over train + validation before the CV folds. The effect is negligible because stratified folds share the same ratio.
+- **Time-based split** (new `--split time` option and `scripts/time_split_evaluation.py`; [report](reports/time_split_evaluation.md)). Trained on hours 0–33 and tested on hours 40–48: **PR-AUC 0.80** (random split: 0.88), **recall 73%** (84%), precision 0.90 (0.93), ROC-AUC 0.983 (0.979). The random-split scores are optimistic. The fraud rate also shifts over time (0.21% → 0.10% → 0.13%). Model card and README updated.
+- **Environment:** the venv now partly works (pandas, XGBoost and SHAP load; mypy and SQLAlchemy are still blocked by Smart App Control). 139 of 140 tests pass locally; the MLflow test needs SQLAlchemy and passes in the dev container.

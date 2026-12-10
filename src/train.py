@@ -67,6 +67,12 @@ def parse_args(config: Config) -> argparse.Namespace:
         default=DEFAULT_CALIBRATION,
         help="map raw scores to calibrated probabilities (fitted on validation)",
     )
+    parser.add_argument(
+        "--split",
+        choices=["random", "time"],
+        default="random",
+        help="'random' = stratified; 'time' = train on the earliest, test on the latest transactions",
+    )
     parser.add_argument("--seed", type=int, default=config.random_state)
     parser.add_argument("--mlflow", action="store_true", help="log params, metrics and artifacts to MLflow")
     parser.add_argument("--mlflow-experiment", default="fraud-detection")
@@ -92,7 +98,7 @@ def format_report(version: str, data_path: Path, metrics: Dict[str, Any], second
         [
             f"# Training report - {version}",
             "",
-            f"- Data: `{data_path.name}`. Split: train {sizes['train']:,} / validation {sizes['validation']:,} / test {sizes['test']:,} (stratified)",
+            f"- Data: `{data_path.name}`. Split: train {sizes['train']:,} / validation {sizes['validation']:,} / test {sizes['test']:,} ({metrics.get('split_strategy', 'random')} split)",
             f"- Training time: {seconds:.1f} s, best_iteration: {metrics['best_iteration']}",
             f"- scale_pos_weight: {spw['strategy']} ({spw['value']:.1f})",
             f"- Threshold: **{test['threshold']:.4f}**, chosen on validation by `{metrics['threshold_strategy']}` "
@@ -155,6 +161,7 @@ def log_to_mlflow(
                 "version": args.version,
                 "features": args.features,
                 "threshold_strategy": args.threshold_strategy,
+                "split": args.split,
                 "calibration": args.calibration,
                 "cost_fn": args.cost_fn,
                 "cost_fp": args.cost_fp,
@@ -205,6 +212,7 @@ def main() -> None:
         cost_fn=args.cost_fn,
         cost_fp=args.cost_fp,
         calibration=args.calibration,
+        split=args.split,
         xgb_params=json.loads(args.params.read_text(encoding="utf-8")) if args.params else None,
     )
     seconds = time.time() - started

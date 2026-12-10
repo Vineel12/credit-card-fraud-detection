@@ -144,7 +144,7 @@ docker run --rm -v "${PWD}:/work" fraud-dev python -m src.train
 ## Limitations
 
 - `V1`–`V28` are anonymised PCA features that exist only in this dataset. A real deployment needs the original features and a retrained model.
-- The data covers 2 days, and the split is random rather than by time, so the scores above are likely optimistic for future traffic.
+- The scores above use a random split. Trained on earlier hours and tested on later ones, the model reaches **PR-AUC 0.80 and recall 73%** instead ([time-split report](reports/time_split_evaluation.md)). That is the better estimate for future traffic.
 - SHAP explanations describe the raw (uncalibrated) model score. See the model card.
 - Rate limits, metrics and drift windows are kept per process. Scale with more containers, not more workers.
 - The AWS Terraform passes `terraform validate` but has not been applied to a real account yet.

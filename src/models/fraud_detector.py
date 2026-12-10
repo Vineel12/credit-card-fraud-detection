@@ -104,14 +104,30 @@ class FraudDetector:
             return self.scaler.transform(X)
         return X.to_numpy(dtype=float)
 
-    def split_data(self, df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-        """Stratified train / validation / test split.
+    def split_data(
+        self, df: pd.DataFrame, strategy: str = "random"
+    ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Train / validation / test split.
 
-        Validation is used for early stopping and choosing the threshold.
+        strategy="random": stratified random split (the default).
+        strategy="time":   sorted by the `Time` column - train on the earliest
+                           transactions, validate on the next, test on the
+                           latest. Closer to production, where the model always
+                           scores transactions that happen after training.
+
+        Validation is used for early stopping, calibration and the threshold.
         Test is used exactly once, for the final report.
         """
         target = self.config.target_column
         holdout = self.config.val_size + self.config.test_size
+        if strategy == "time":
+            ordered = df.sort_values("Time", kind="stable")
+            train_end = int(len(ordered) * (1 - holdout))
+            val_end = int(len(ordered) * (1 - self.config.test_size))
+            return ordered.iloc[:train_end], ordered.iloc[train_end:val_end], ordered.iloc[val_end:]
+        if strategy != "random":
+            raise ValueError(f"Unknown split strategy {strategy!r}; use 'random' or 'time'")
+
         train_df, rest_df = train_test_split(
             df,
             test_size=holdout,
@@ -138,6 +154,7 @@ class FraudDetector:
         cost_fn: float = 100.0,
         cost_fp: float = 5.0,
         calibration: str = "none",
+        split: str = "random",
     ) -> Dict[str, Any]:
         """Train, calibrate and pick the threshold on validation, report on test.
 
@@ -145,13 +162,14 @@ class FraudDetector:
         (sqrt of the class ratio) or "balanced" (the full class ratio). A numeric `scale_pos_weight` inside
         `xgb_params` (e.g. from tuning) takes precedence.
         calibration: "platt", "isotonic" or "none" (see models/calibration.py).
+        split: "random" (stratified) or "time" (see split_data).
         """
         self.logger.info("Starting model training...")
         target = self.config.target_column
         self.feature_names = list(feature_names or DEFAULT_FEATURES)
         self.scaler = None
 
-        train_df, val_df, test_df = self.split_data(df)
+        train_df, val_df, test_df = self.split_data(df, split)
         X_train, y_train = self.prepare_features(train_df), train_df[target].to_numpy()
         X_val, y_val = self.prepare_features(val_df), val_df[target].to_numpy()
         X_test, y_test = self.prepare_features(test_df), test_df[target].to_numpy()
@@ -195,6 +213,7 @@ class FraudDetector:
                 "test_uncalibrated": calibration_summary(y_test, raw_test),
                 "test_calibrated": calibration_summary(y_test, p_test),
             },
+            "split_strategy": split,
             "split_sizes": {"train": len(train_df), "validation": len(val_df), "test": len(test_df)},
         }
         self.drift_reference = build_reference(self.raw_feature_values(train_df), self.feature_names, p_val)
