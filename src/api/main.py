@@ -3,6 +3,7 @@
 Run with:  uvicorn src.api.main:app   (or: python -m src.api.main)
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -14,16 +15,16 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 
 from .. import __version__
-from ..models.fraud_detector import FraudDetector
-from ..monitoring.drift import DriftMonitor
 from ..storage.prediction_store import PredictionStore
 from ..utils.config import Config
 from ..utils.logging import setup_logging
 from .audit import AuditLogger
-from .dependencies import require_api_key
+from .dependencies import require_admin_key, require_api_key
 from .middleware.logging import LoggingMiddleware
 from .middleware.monitoring import MonitoringMiddleware
 from .middleware.security import SecurityMiddleware
+from .model_manager import ModelManager
+from .routes.admin import router as admin_router
 from .routes.health import router as health_router
 from .routes.metrics import router as metrics_router
 from .routes.prediction import router as prediction_router
@@ -42,6 +43,21 @@ def validate_security_config(config: Config) -> None:
             "ENABLE_AUTH=true but API_KEY is empty or still the placeholder value. "
             "Set API_KEY to a real secret."
         )
+    admin_key = config.admin_api_key.get_secret_value()
+    if admin_key and admin_key in PLACEHOLDER_API_KEYS:
+        raise RuntimeError("ADMIN_API_KEY is a placeholder value. Set a real secret or leave it empty.")
+    if admin_key and admin_key == config.api_key.get_secret_value():
+        raise RuntimeError("ADMIN_API_KEY must differ from API_KEY.")
+
+
+async def poll_registry(manager: ModelManager, interval: int) -> None:
+    """Hot reload: switch models when models/registry.json names a new active version."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await asyncio.to_thread(manager.sync_with_registry)
+        except Exception:
+            logger.exception("Model registry check failed")
 
 
 @asynccontextmanager
@@ -55,27 +71,22 @@ async def lifespan(app: FastAPI):
         "Starting Fraud Detection API", extra={"version": __version__, "auth_enabled": config.enable_auth}
     )
 
-    detector = FraudDetector(config)
-    try:
-        detector.load_model()
-    except FileNotFoundError:
-        logger.warning("No trained model found - run `python -m src.train`. /health/ready will report 503.")
-    except Exception:
-        logger.exception("Error loading model")
-
-    app.state.detector = detector
-    app.state.drift_monitor = None
-    if detector.is_trained and detector.drift_reference:
-        app.state.drift_monitor = DriftMonitor(detector.drift_reference, config.drift_window_size)
-    elif detector.is_trained:
-        logger.warning("Model has no drift reference (trained before v2.0 tooling); drift monitoring is off")
+    manager = ModelManager(app, config)
+    manager.startup()
+    app.state.model_manager = manager
     app.state.audit_logger = AuditLogger(config.resolved_audit_log_path, config.audit_log_enabled)
     app.state.rate_limit_buckets = {}
     app.state.prediction_store = None
     if config.prediction_store_enabled:
         app.state.prediction_store = PredictionStore(config.resolved_prediction_store_path)
 
+    poller = None
+    if config.model_reload_interval > 0:
+        poller = asyncio.create_task(poll_registry(manager, config.model_reload_interval))
+
     yield
+    if poller is not None:
+        poller.cancel()
     if app.state.prediction_store is not None:
         app.state.prediction_store.close()
     logger.info("Shutting down Fraud Detection API")
@@ -118,6 +129,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     )
     app.include_router(
         review_router, prefix="/api/v1", tags=["Review"], dependencies=[Depends(require_api_key)]
+    )
+    app.include_router(
+        admin_router, prefix="/api/v1/admin", tags=["Admin"], dependencies=[Depends(require_admin_key)]
     )
     if config.enable_metrics:
         app.include_router(metrics_router, prefix="/metrics", tags=["Metrics"])

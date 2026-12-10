@@ -130,3 +130,10 @@ class StoredPrediction(BaseModel):
     is_fraud: bool = Field(..., description="The model's decision")
     transaction: Dict[str, float]
     feedback: FeedbackInfo | None = Field(None, description="The analyst's verdict, if reviewed")
+
+
+class ActivateModelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(None, max_length=500, description="Why (kept in the registry history)")
+    by: str | None = Field(None, max_length=100, description="Who made the change")

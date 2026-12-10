@@ -81,6 +81,11 @@ class Config(BaseSettings):
     # Security
     enable_auth: bool = False
     api_key: SecretStr = SecretStr("")
+    # Separate key for /api/v1/admin/* (header X-Admin-Key). Empty = admin endpoints disabled.
+    admin_api_key: SecretStr = SecretStr("")
+
+    # Model registry: how often each API process re-reads models/registry.json (0 = never)
+    model_reload_interval: int = Field(default=30, ge=0)
 
     # Rate limiting, per client per minute (0 disables). Limits are kept in
     # memory, so each API worker process counts separately.

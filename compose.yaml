@@ -20,12 +20,18 @@ services:
         required: false
     environment:
       LOG_FORMAT: json
+      # Optional, from your shell or .env: enables /api/v1/admin/*
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      MODEL_RELOAD_INTERVAL: ${MODEL_RELOAD_INTERVAL:-30}
     ports:
       - "8000:8000"
     volumes:
       # Audit log, app logs and the prediction/feedback database survive restarts
       - api_logs:/app/logs
       - api_data:/app/data
+      # Models from this folder (read-write for models/registry.json): versions you
+      # train or activate on the host are picked up without rebuilding the image
+      - ./models:/app/models
     restart: unless-stopped
 
   prometheus:

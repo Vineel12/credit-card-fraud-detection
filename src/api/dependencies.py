@@ -67,6 +67,28 @@ def require_api_key(
         raise HTTPException(status_code=401, detail="Invalid API key", headers={"WWW-Authenticate": "APIKey"})
 
 
+admin_key_header = APIKeyHeader(name="X-Admin-Key", auto_error=False)
+
+
+def require_admin_key(
+    admin_key: str | None = Security(admin_key_header),
+    config: Config = Depends(get_config),
+) -> None:
+    """Admin endpoints are always protected, independent of ENABLE_AUTH."""
+    expected = config.admin_api_key.get_secret_value()
+    if not expected:
+        raise HTTPException(status_code=403, detail="Admin endpoints are disabled (set ADMIN_API_KEY)")
+    if not admin_key:
+        raise HTTPException(
+            status_code=401, detail="Admin key required", headers={"WWW-Authenticate": "APIKey"}
+        )
+    if not hmac.compare_digest(admin_key.encode("utf-8"), expected.encode("utf-8")):
+        logger.warning("Rejected request with invalid admin key")
+        raise HTTPException(
+            status_code=401, detail="Invalid admin key", headers={"WWW-Authenticate": "APIKey"}
+        )
+
+
 class RateLimiter:
     """Sliding one-minute window per client, kept in memory on ``app.state``.
 

@@ -19,7 +19,8 @@ Priority: environment variable > `.env` > default.
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
-| `MODEL_VERSION` | str | `v2.1` | Which `models/model_<version>.json` to load, and the tag `python -m src.train` saves under |
+| `MODEL_VERSION` | str | `v2.1` | Which `models/model_<version>.json` to load when there is no `models/registry.json`, and the tag `python -m src.train` saves under. Once a registry exists, its active version wins |
+| `MODEL_RELOAD_INTERVAL` | int, seconds | `30` | How often each API process re-reads `models/registry.json` and switches to a newly activated version. `0` = only at startup |
 | `MODEL_NAME` | str | `xgboost_fraud_detector` | Descriptive name stored in the model metadata |
 | `FRAUD_THRESHOLD` | float 0–1 | unset | **Override** for the threshold saved with the model. Leave unset unless you have a reason; retraining with `--threshold-strategy cost` is the better way to change it |
 | `TEST_SIZE` | float | `0.2` | Share of data held out for the final test report (training only) |
@@ -35,6 +36,7 @@ Priority: environment variable > `.env` > default.
 | `API_KEY` | secret | empty | The key. **The app refuses to start** with `ENABLE_AUTH=true` and an empty or placeholder key. It never appears in logs, `/health/info` or model files |
 | `RATE_LIMIT_PER_MINUTE` | int | `100` | Requests per client per minute for `/predict` and `/explain` together. `0` disables |
 | `RATE_LIMIT_BATCH_PER_MINUTE` | int | `20` | Same, for `/predict/batch` |
+| `ADMIN_API_KEY` | secret | empty | Key for `/api/v1/admin/*` (header `X-Admin-Key`). Empty = admin endpoints disabled (403). Must differ from `API_KEY`; placeholders are refused at startup |
 | `FORWARDED_ALLOW_IPS` | uvicorn setting | `127.0.0.1` | Proxy IPs whose `X-Forwarded-For` is trusted, so rate limiting sees real client IPs. Set by the AWS Terraform |
 
 Generate a strong key with:

@@ -15,6 +15,8 @@ Base URL locally: `http://localhost:8000`
 | GET | `/api/v1/predictions/{prediction_id}` | ✅ | — | One stored prediction with its feedback |
 | POST | `/api/v1/feedback` | ✅ | — | Record an analyst's verdict (fraud / legitimate) |
 | GET | `/api/v1/feedback/stats` | ✅ | — | Model decisions vs. analyst verdicts |
+| GET | `/api/v1/admin/models` | 🔑 admin | — | Model versions, the one being served, recent changes |
+| POST | `/api/v1/admin/models/{version}/activate` | 🔑 admin | — | Switch the served model without a restart |
 | GET | `/health/` | — | — | Liveness: the process is up |
 | GET | `/health/live` | — | — | Liveness with CPU and memory usage |
 | GET | `/health/ready` | — | — | Readiness: **200** once a model is loaded, **503** otherwise |
@@ -23,7 +25,7 @@ Base URL locally: `http://localhost:8000`
 | GET | `/metrics/health-metrics` | ✅ | — | JSON summary: system, model, training metrics, drift |
 | GET | `/docs`, `/redoc`, `/openapi.json` | — | — | API documentation |
 
-¹ Only when `ENABLE_AUTH=true`: send the key in the `X-API-Key` header.
+¹ Only when `ENABLE_AUTH=true`: send the key in the `X-API-Key` header. 🔑 admin = always protected by a separate key, `ADMIN_API_KEY`, sent as `X-Admin-Key`; without that setting the admin endpoints return 403.
 ² Per client (API key, or IP when no key is sent) per minute; configurable, `0` disables. Each worker process counts separately.
 ³ `/predict` and `/explain` share one budget.
 
@@ -153,6 +155,32 @@ curl -X POST http://localhost:8000/api/v1/feedback -H "Content-Type: application
 
 These numbers are only as representative as the reviewed sample: analysts mostly review flagged transactions, so precision is measured well and recall poorly.
 
+## Model administration
+
+The registry file `models/registry.json` records which model version is active and every change. Each API process re-reads it every `MODEL_RELOAD_INTERVAL` seconds (default 30), so a change reaches every worker and container sharing the `models/` folder without a restart.
+
+```bash
+curl -H "X-Admin-Key: $ADMIN_API_KEY" http://localhost:8000/api/v1/admin/models
+```
+
+returns the versions with their test metrics, the version this process is `serving`, the `registry_active` version, and recent `events`.
+
+```bash
+curl -X POST -H "X-Admin-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
+     -d '{"reason": "roll back after alert", "by": "ana"}' \
+     http://localhost:8000/api/v1/admin/models/v2.0/activate
+```
+
+The new version is loaded completely before it replaces the old one. Requests already running finish on the old model. The responses:
+
+| Status | Meaning |
+|---|---|
+| 200 | Switched. The body is the new status |
+| 404 | The version has no model files |
+| 422 | The files exist but couldn't be loaded. The current model keeps serving, and the registry is unchanged |
+
+The same works from the command line: `python -m src.models.registry list` and `python -m src.models.registry activate v2.0 --reason "..."`.
+
 ## Health
 
 ```json
@@ -183,6 +211,7 @@ Use `/health/` for liveness probes and `/health/ready` for load-balancer and rea
 | `X-Request-ID` | both | A short ID you send (letters, digits, `-`, `_`, up to 64 chars) is reused; otherwise one is generated. It appears in logs and the audit log, so quote it when reporting a problem. |
 | `X-Process-Time-Ms` | response | Server-side processing time |
 | `X-RateLimit-Limit`, `X-RateLimit-Remaining` | response | Rate-limit budget on rate-limited endpoints |
+| `X-Admin-Key` | request | Admin key for `/api/v1/admin/*` |
 
 ## Python example
 

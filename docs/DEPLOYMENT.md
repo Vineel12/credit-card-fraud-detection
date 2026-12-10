@@ -106,6 +106,9 @@ About 90% of validation scores are below 2e-5, so **score PSI mostly reflects le
 
 ## Releasing a new model
 
-1. Train under a new version: `python -m src.train --version v2.1`. Read `reports/training_report_v2.1.md`.
-2. Compare it with the current model's report, using test PR-AUC, precision and recall.
-3. Switch with `MODEL_VERSION=v2.1`. For Docker or AWS, rebuild and redeploy. The previous version stays in `models/` for rollback.
+1. Train under a new version: `python -m src.train --version v2.2`. Read `reports/training_report_v2.2.md`.
+2. Compare it with the current model: `python -m src.models.registry list` shows each version's test PR-AUC, precision and recall.
+3. **Activate it without a restart:** `python -m src.models.registry activate v2.2 --reason "..."`, or `POST /api/v1/admin/models/v2.2/activate` with the admin key. Every API process that shares the `models/` folder switches within `MODEL_RELOAD_INTERVAL` (30 s). With Docker Compose, `models/` is mounted from your machine, so the container sees new versions straight away.
+4. **Roll back** the same way, by activating the previous version. Every change is logged in `models/registry.json`.
+
+On AWS each task has the models baked into its image, so a new version still means rebuilding and redeploying (`deploy.sh`). The registry is for single-host and Compose setups.

@@ -252,7 +252,7 @@
 - [ ] **7.1 Streamlit (or React) dashboard:** score a transaction, show SHAP waterfall charts, live fraud-rate charts.
 - [x] **7.2 Database:** store predictions and analyst feedback (confirmed fraud / false alarm) for retraining.
 - [ ] **7.3 Retraining pipeline:** a scheduled job, or a protected `/admin/retrain` endpoint, that trains a new version, compares it to the current model, and promotes it only if it is better.
-- [ ] **7.4 Model registry and hot reload:** load a model version without restarting; A/B or shadow testing between versions.
+- [x] **7.4 Model registry and hot reload:** load a model version without restarting; A/B or shadow testing between versions.
 - [ ] **7.5 Streaming:** a Kafka/Redpanda consumer that scores transactions from a topic and publishes alerts (the settings for this already exist in config).
 - [ ] **7.6 More realistic features:** with a dataset that has customer and merchant IDs (e.g. IEEE-CIS), add velocity and aggregate features. The PCA features here limit how much feature engineering is possible.
 
@@ -289,6 +289,15 @@ Scope chosen 2026-12-10: the feedback loop (7.2, 7.4, 7.3), the dashboard (7.1) 
   - AWS: the store is **off** by default, because Fargate disks are ephemeral; it needs EFS or RDS. With the store off, the review endpoints return 503.
 - **Tests:** 16 new (store: replace semantics, filters, stats, persistence across reopen, 8 concurrent writer threads; API: storage per endpoint, feedback round trip, validation, 404/503, auth). 156 pass in the dev container; mypy is clean; Terraform still validates.
 - **Verified on the real stack:** predict → feedback → **container restart** → the prediction and verdict are still there, and the stats show them.
+
+**7.4 Model registry and hot reload (done 2026-12-10)**
+- **Registry:** `src/models/registry.py` keeps `models/registry.json` with the active version and a history of every change (who, when, why, previous version). It is written atomically. It also comes with a CLI: `python -m src.models.registry list | activate <version> --reason ...`.
+- **Hot reload:** `src/api/model_manager.py` loads the new version **completely before swapping it in**. Requests already running finish on the old model, and a version that fails to load never replaces a working one; the registry is left untouched in that case. Each API process re-reads the registry every `MODEL_RELOAD_INTERVAL` seconds (default 30), so a change reaches every worker and container that shares `models/`. At startup the registry's active version wins over `MODEL_VERSION`.
+- **Admin endpoints**, `GET /api/v1/admin/models` and `POST /api/v1/admin/models/{version}/activate`, are protected by a **separate** `ADMIN_API_KEY` (header `X-Admin-Key`). They are disabled (403) without it. The API refuses to start if that key is a placeholder or equal to `API_KEY`.
+- **Compose** mounts `./models`, so versions trained or activated on the host reach the container without a rebuild. On AWS, models are baked into each image, so a new version still means a redeploy.
+- **Tests:** 15 new (registry history, atomic writes, CLI, startup from the registry, admin auth, activation, a broken version that never replaces the working one, hot reload). 171 pass in the dev container; mypy is clean.
+- **Verified on the real stack:** activated v2.0 **from the host CLI** and the running container switched by itself **3 seconds later** (threshold 0.193 → 0.774, no restart). Rolled back to v2.1 through the admin API. A wrong admin key gets 401, and both events are in the registry history and the JSON logs.
+- Not done: shadow or A/B testing between versions.
 
 ---
 
