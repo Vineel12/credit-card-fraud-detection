@@ -104,6 +104,26 @@ About 90% of validation scores are below 2e-5, so **score PSI mostly reflects le
 - **App logs** are JSON, one object per line. Every line from a request carries its `request_id`, which is also returned in the `X-Request-ID` header.
 - **Audit log** (`logs/audit.jsonl`, or stdout on AWS): one line per scored transaction, with request ID, prediction ID, model version, threshold, score, decision and the input. Load it with `pandas.read_json(path, lines=True)`.
 
+## Retraining with analyst feedback
+
+Analysts' verdicts (`POST /api/v1/feedback`) are stored with each transaction. `python -m src.retrain` turns them into a new model version, but **only promotes it if it is at least as good as the active model**:
+
+1. It rebuilds the active model's train / validation / test split (same seed, sizes and strategy, from its metadata), so the comparison uses test rows that neither model trained on.
+2. It loads the labelled transactions. Any that are identical to a validation or test row are dropped, because training on them would leak the evaluation data. The newest 20% are held out as a "recent feedback" check.
+3. It trains a candidate on the base training data plus the feedback, with the same settings as `src.train`.
+4. It compares both models on the test split, and on the recent feedback when that contains both classes. The candidate is promoted only if its test PR-AUC is at least `--min-improvement` (default 0) higher and it isn't worse on recent feedback. A promoted version becomes active in the registry, and running APIs hot-reload it. A rejected one is kept for inspection and logged in the registry history.
+5. It writes `reports/retrain_<version>.md`.
+
+```powershell
+docker compose run --rm retrain                 # with the Compose stack (shares the API's database)
+docker compose run --rm retrain --dry-run       # compare only, change nothing
+.\.venv\Scripts\python.exe -m src.retrain --min-labels 50   # without Docker
+```
+
+Fewer than `--min-labels` (default 20) usable labels means nothing is trained; that is logged as `retrain_skipped`. To retrain on a schedule, run the command from cron or Windows Task Scheduler, e.g. nightly.
+
+**Caveat:** analysts mostly review *flagged* transactions, so the labels over-represent fraud and the model's own mistakes. The base test split remains the main yardstick for exactly that reason.
+
 ## Releasing a new model
 
 1. Train under a new version: `python -m src.train --version v2.2`. Read `reports/training_report_v2.2.md`.

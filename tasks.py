@@ -5,6 +5,7 @@ Usage:  python tasks.py <task> [extra args]
 Tasks:
   install    install runtime + dev dependencies and the pre-commit hook
   train      train a model             (extra args go to `python -m src.train`)
+  retrain    retrain with analyst feedback, promote only if better (`python -m src.retrain`)
   serve      run the API with reload   (http://localhost:8000/docs)
   test       run tests with coverage   (extra args go to pytest)
   lint       ruff check + format check
@@ -34,6 +35,10 @@ def install(args):
 
 def train(args):
     run(PY, "-m", "src.train", *args)
+
+
+def retrain(args):
+    run(PY, "-m", "src.retrain", *args)
 
 
 def serve(args):
@@ -71,6 +76,7 @@ def docker(args):
 TASKS = {
     "install": install,
     "train": train,
+    "retrain": retrain,
     "serve": serve,
     "test": test,
     "lint": lint,

@@ -34,6 +34,25 @@ services:
       - ./models:/app/models
     restart: unless-stopped
 
+  # Retraining with analyst feedback - runs on demand, not as part of `up`:
+  #   docker compose run --rm retrain            (or add --dry-run)
+  # It shares the API's prediction database volume (safe: same Docker host) and
+  # writes new model versions to ./models, where the API hot-reloads them.
+  retrain:
+    image: fraud-detection:latest
+    profiles: ["tools"]
+    entrypoint: ["python", "-m", "src.retrain"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LOG_FORMAT: text
+    volumes:
+      - api_data:/app/data
+      - ./data/raw:/app/data/raw:ro
+      - ./models:/app/models
+      - ./reports:/app/reports
+
   prometheus:
     image: prom/prometheus:v3.4.0
     command:

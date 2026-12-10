@@ -75,6 +75,8 @@ class FraudDetector:
         self.is_trained = False
         self.model_version = config.model_version
         self.training_metrics: Dict[str, Any] = {}
+        # Settings the loaded model was trained with (split seed and sizes, ...)
+        self.training_config: Dict[str, Any] = {}
         # Training-time feature/score distributions for drift monitoring
         self.drift_reference: Dict[str, Any] | None = None
         # Maps raw model scores to calibrated probabilities (None = raw scores)
@@ -155,6 +157,7 @@ class FraudDetector:
         cost_fp: float = 5.0,
         calibration: str = "none",
         split: str = "random",
+        splits: Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame] | None = None,
     ) -> Dict[str, Any]:
         """Train, calibrate and pick the threshold on validation, report on test.
 
@@ -163,13 +166,21 @@ class FraudDetector:
         `xgb_params` (e.g. from tuning) takes precedence.
         calibration: "platt", "isotonic" or "none" (see models/calibration.py).
         split: "random" (stratified) or "time" (see split_data).
+        splits: ready-made (train, validation, test) frames, used by retraining to
+        keep the active model's test set; `df` is then ignored and `split` should
+        name the strategy that produced them.
         """
         self.logger.info("Starting model training...")
         target = self.config.target_column
         self.feature_names = list(feature_names or DEFAULT_FEATURES)
         self.scaler = None
 
-        train_df, val_df, test_df = self.split_data(df, split)
+        if splits is not None:
+            # `split` still names the strategy that defined the test set, so a
+            # later retrain can rebuild exactly the same one.
+            train_df, val_df, test_df = splits
+        else:
+            train_df, val_df, test_df = self.split_data(df, split)
         X_train, y_train = self.prepare_features(train_df), train_df[target].to_numpy()
         X_val, y_val = self.prepare_features(val_df), val_df[target].to_numpy()
         X_test, y_test = self.prepare_features(test_df), test_df[target].to_numpy()
@@ -217,6 +228,7 @@ class FraudDetector:
             "split_sizes": {"train": len(train_df), "validation": len(val_df), "test": len(test_df)},
         }
         self.drift_reference = build_reference(self.raw_feature_values(train_df), self.feature_names, p_val)
+        self.training_config = {field: getattr(self.config, field) for field in TRAINING_CONFIG_FIELDS}
         self.is_trained = True
         self._setup_explainer()
 
@@ -348,6 +360,7 @@ class FraudDetector:
             raise FileNotFoundError(f"No model files for version {version!r} in {model_dir}")
 
         self.training_metrics = metadata.get("training_metrics", {})
+        self.training_config = metadata.get("training_config", {})
         self.drift_reference = metadata.get("drift_reference")
         self.calibrator = metadata.get("calibration")
         self._resolve_threshold(metadata)

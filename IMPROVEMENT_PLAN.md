@@ -251,7 +251,7 @@
 
 - [ ] **7.1 Streamlit (or React) dashboard:** score a transaction, show SHAP waterfall charts, live fraud-rate charts.
 - [x] **7.2 Database:** store predictions and analyst feedback (confirmed fraud / false alarm) for retraining.
-- [ ] **7.3 Retraining pipeline:** a scheduled job, or a protected `/admin/retrain` endpoint, that trains a new version, compares it to the current model, and promotes it only if it is better.
+- [x] **7.3 Retraining pipeline:** a scheduled job, or a protected `/admin/retrain` endpoint, that trains a new version, compares it to the current model, and promotes it only if it is better.
 - [x] **7.4 Model registry and hot reload:** load a model version without restarting; A/B or shadow testing between versions.
 - [ ] **7.5 Streaming:** a Kafka/Redpanda consumer that scores transactions from a topic and publishes alerts (the settings for this already exist in config).
 - [ ] **7.6 More realistic features:** with a dataset that has customer and merchant IDs (e.g. IEEE-CIS), add velocity and aggregate features. The PCA features here limit how much feature engineering is possible.
@@ -298,6 +298,20 @@ Scope chosen 2026-12-10: the feedback loop (7.2, 7.4, 7.3), the dashboard (7.1) 
 - **Tests:** 15 new (registry history, atomic writes, CLI, startup from the registry, admin auth, activation, a broken version that never replaces the working one, hot reload). 171 pass in the dev container; mypy is clean.
 - **Verified on the real stack:** activated v2.0 **from the host CLI** and the running container switched by itself **3 seconds later** (threshold 0.193 → 0.774, no restart). Rolled back to v2.1 through the admin API. A wrong admin key gets 401, and both events are in the registry history and the JSON logs.
 - Not done: shadow or A/B testing between versions.
+
+**7.3 Retraining with safe promotion (done 2026-12-10)**
+- `python -m src.retrain`:
+  - rebuilds the **active model's exact split** (seed, sizes and strategy from its metadata), so the comparison uses test rows neither model trained on
+  - loads analyst labels from the prediction store and **drops any identical to a validation or test row** (the leak guard)
+  - holds out the newest 20% as a "recent feedback" check, then trains a candidate on base train plus feedback
+  - **promotes it only if** its test PR-AUC is at least `--min-improvement` higher and it isn't worse on recent feedback; otherwise it is kept and logged as `candidate_rejected`
+
+  It also has `--dry-run` and `--min-labels`. Below the minimum, nothing trains (`retrain_skipped`). Promotion goes through the registry, so running APIs hot-reload it.
+- **Compose:** a `retrain` service (`docker compose run --rm retrain`) shares the API's database volume and writes to `./models` and `./reports`. There is also `tasks.py retrain`.
+- **Tests:** 7 new (skip, promote, reject, leak guard, dry run, version naming, decision rule). 178 pass in the dev container; mypy is clean.
+- **Demo on the real stack:** 250 real transactions were scored and labelled with their true class, 50 of them from the test split. The retrain service **dropped 53 as leaking** (the 50, plus 3 training rows identical to evaluation rows) and trained v2.2 on 198 labels. v2.2 scored test PR-AUC 0.8763 against v2.1's 0.8789, so it was **rejected**, correctly: the extra labels duplicated v2.1's training data, so no gain was possible. v2.1 kept serving. The demo labels and report were removed afterwards; the registry history still shows the rejection.
+  - The recent-feedback check was skipped in the demo, because all labels arrived in one batch and the newest slice had no fraud.
+- **Finding (data quality):** the dataset has **1,081 exact duplicate rows**. 3.8% of test rows, including 5 of the 99 test frauds, have an identical twin in training. Excluding them, v2.1's test PR-AUC is **0.872 instead of 0.879**. Model card updated. **Follow-up:** remove duplicates before splitting in `src.train`.
 
 ---
 
