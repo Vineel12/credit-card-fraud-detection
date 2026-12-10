@@ -68,6 +68,9 @@ locals {
     # Fargate disks are ephemeral: send the audit log to stdout -> CloudWatch.
     # Audit lines are JSON with an "event" field, so they can be filtered there.
     { name = "AUDIT_LOG_PATH", value = "/dev/stdout" },
+    # The SQLite prediction store needs a persistent disk; Fargate's is ephemeral.
+    # To enable review/feedback on AWS, mount EFS at /app/data (or move to RDS).
+    { name = "PREDICTION_STORE_ENABLED", value = "false" },
     # Only the ALB can reach the tasks (security group), so trust its
     # X-Forwarded-For header: rate limiting then sees real client IPs.
     { name = "FORWARDED_ALLOW_IPS", value = "*" },

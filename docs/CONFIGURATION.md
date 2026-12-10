@@ -51,6 +51,8 @@ Generate a strong key with:
 | `LOG_FORMAT` | `json` / `text` | `json` | `json` for log collectors (one object per line, with `request_id`), `text` for reading in a terminal |
 | `AUDIT_LOG_ENABLED` | bool | `true` | Write one JSON line per scored transaction (request ID, prediction ID, model version, threshold, score, decision, input) |
 | `AUDIT_LOG_PATH` | path | `logs/audit.jsonl` | Where the audit log goes. Use `/dev/stdout` on platforms with ephemeral disks (the AWS setup does) |
+| `PREDICTION_STORE_ENABLED` | bool | `true` | Store every scored transaction and analyst feedback in SQLite (powers the review endpoints and retraining). Off on AWS by default: Fargate disks are ephemeral |
+| `PREDICTION_STORE_PATH` | path | `data/predictions.db` | SQLite file. Several processes on one host can share it; for several hosts, move to a server database |
 | `ENABLE_METRICS` | bool | `true` | Serve `/metrics/` for Prometheus |
 | `DRIFT_WINDOW_SIZE` | int | `1000` | Recent requests used to compute drift (PSI), per process |
 | `DRIFT_MIN_SAMPLES` | int | `200` | Drift is only reported once the window holds this many requests |

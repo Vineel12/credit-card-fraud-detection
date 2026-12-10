@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from .. import __version__
 from ..models.fraud_detector import FraudDetector
 from ..monitoring.drift import DriftMonitor
+from ..storage.prediction_store import PredictionStore
 from ..utils.config import Config
 from ..utils.logging import setup_logging
 from .audit import AuditLogger
@@ -26,6 +27,7 @@ from .middleware.security import SecurityMiddleware
 from .routes.health import router as health_router
 from .routes.metrics import router as metrics_router
 from .routes.prediction import router as prediction_router
+from .routes.review import router as review_router
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +71,13 @@ async def lifespan(app: FastAPI):
         logger.warning("Model has no drift reference (trained before v2.0 tooling); drift monitoring is off")
     app.state.audit_logger = AuditLogger(config.resolved_audit_log_path, config.audit_log_enabled)
     app.state.rate_limit_buckets = {}
+    app.state.prediction_store = None
+    if config.prediction_store_enabled:
+        app.state.prediction_store = PredictionStore(config.resolved_prediction_store_path)
 
     yield
+    if app.state.prediction_store is not None:
+        app.state.prediction_store.close()
     logger.info("Shutting down Fraud Detection API")
 
 
@@ -108,6 +115,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.include_router(health_router, prefix="/health", tags=["Health"])
     app.include_router(
         prediction_router, prefix="/api/v1", tags=["Prediction"], dependencies=[Depends(require_api_key)]
+    )
+    app.include_router(
+        review_router, prefix="/api/v1", tags=["Review"], dependencies=[Depends(require_api_key)]
     )
     if config.enable_metrics:
         app.include_router(metrics_router, prefix="/metrics", tags=["Metrics"])

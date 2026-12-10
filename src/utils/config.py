@@ -70,6 +70,10 @@ class Config(BaseSettings):
     audit_log_enabled: bool = True
     audit_log_path: Path | None = None  # default: <logs_dir>/audit.jsonl
 
+    # Prediction store (SQLite): every scored transaction + analyst feedback
+    prediction_store_enabled: bool = True
+    prediction_store_path: Path | None = None  # default: <data_dir>/predictions.db
+
     # Drift monitoring: PSI of recent requests vs. the training data
     drift_window_size: int = Field(default=1000, ge=10, description="Recent requests kept per process")
     drift_min_samples: int = Field(default=200, ge=1, description="Minimum window before PSI is reported")
@@ -104,6 +108,10 @@ class Config(BaseSettings):
     @property
     def resolved_audit_log_path(self) -> Path:
         return self.audit_log_path or self.logs_dir / "audit.jsonl"
+
+    @property
+    def resolved_prediction_store_path(self) -> Path:
+        return self.prediction_store_path or self.data_dir / "predictions.db"
 
     def ensure_dirs(self) -> None:
         """Create the data, models and logs directories if missing."""

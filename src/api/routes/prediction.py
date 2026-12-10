@@ -63,6 +63,22 @@ def _observe_drift(
         logger.exception("Drift monitor update failed")
 
 
+SOURCES = {"prediction": "single", "batch_prediction": "batch", "explanation": "explain"}
+
+
+def _persist(request: Request, audit: AuditLogger, records: List[Dict[str, Any]]) -> None:
+    """Write scored transactions to the audit log and the prediction store (after the response)."""
+    audit.write_many(records)
+    store = getattr(request.app.state, "prediction_store", None)
+    if store is None:
+        return
+    try:
+        store.save_predictions({**r, "source": SOURCES[r["event"]]} for r in records)
+    except Exception:
+        # A storage problem must never fail a prediction that was already returned.
+        logger.exception("Failed to store predictions")
+
+
 def _audit_record(
     request: Request, prediction: PredictionResponse, transaction: Dict[str, Any], event: str
 ) -> Dict[str, Any]:
@@ -101,7 +117,9 @@ def predict_fraud(
     response = _prediction_response(str(uuid.uuid4()), result, 0, duration * 1000)
     record_predictions("single", result["predictions"], duration)
     background_tasks.add_task(_observe_drift, request, detector, [payload], result)
-    background_tasks.add_task(audit.write, _audit_record(request, response, payload, "prediction"))
+    background_tasks.add_task(
+        _persist, request, audit, [_audit_record(request, response, payload, "prediction")]
+    )
     return response
 
 
@@ -136,7 +154,9 @@ def predict_fraud_batch(
     record_predictions("batch", result["predictions"], duration)
     background_tasks.add_task(_observe_drift, request, detector, payloads, result)
     background_tasks.add_task(
-        audit.write_many,
+        _persist,
+        request,
+        audit,
         [
             _audit_record(request, p, payload, "batch_prediction")
             for p, payload in zip(predictions, payloads, strict=True)
@@ -181,7 +201,9 @@ def explain_prediction(
     prediction = _prediction_response(str(uuid.uuid4()), result, 0, duration * 1000)
     record_predictions("explain", result["predictions"], duration)
     background_tasks.add_task(_observe_drift, request, detector, [payload], result)
-    background_tasks.add_task(audit.write, _audit_record(request, prediction, payload, "explanation"))
+    background_tasks.add_task(
+        _persist, request, audit, [_audit_record(request, prediction, payload, "explanation")]
+    )
 
     return ExplanationResponse(
         prediction_id=prediction.prediction_id,

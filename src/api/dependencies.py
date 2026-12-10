@@ -10,6 +10,7 @@ from fastapi import Depends, HTTPException, Request, Response, Security
 from fastapi.security import APIKeyHeader
 
 from ..models.fraud_detector import FraudDetector
+from ..storage.prediction_store import PredictionStore
 from ..utils.config import Config
 from .audit import AuditLogger
 
@@ -38,6 +39,13 @@ def get_trained_detector(detector: FraudDetector = Depends(get_fraud_detector)) 
 
 def get_audit_logger(request: Request) -> AuditLogger:
     return request.app.state.audit_logger
+
+
+def get_prediction_store(request: Request) -> PredictionStore:
+    store: PredictionStore | None = getattr(request.app.state, "prediction_store", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="Prediction store is disabled (PREDICTION_STORE_ENABLED)")
+    return store
 
 
 def require_api_key(

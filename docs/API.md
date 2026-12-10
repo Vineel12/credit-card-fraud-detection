@@ -11,6 +11,10 @@ Base URL locally: `http://localhost:8000`
 | POST | `/api/v1/predict` | ✅ | 100/min | Score one transaction |
 | POST | `/api/v1/predict/batch` | ✅ | 20/min | Score 1–1000 transactions |
 | POST | `/api/v1/explain` | ✅ | 100/min³ | Score one transaction and explain it with SHAP |
+| GET | `/api/v1/predictions` | ✅ | — | Stored predictions, newest first (review queue) |
+| GET | `/api/v1/predictions/{prediction_id}` | ✅ | — | One stored prediction with its feedback |
+| POST | `/api/v1/feedback` | ✅ | — | Record an analyst's verdict (fraud / legitimate) |
+| GET | `/api/v1/feedback/stats` | ✅ | — | Model decisions vs. analyst verdicts |
 | GET | `/health/` | — | — | Liveness: the process is up |
 | GET | `/health/live` | — | — | Liveness with CPU and memory usage |
 | GET | `/health/ready` | — | — | Readiness: **200** once a model is loaded, **503** otherwise |
@@ -115,6 +119,39 @@ Same body as `/predict`. `num_features` (1–50, default 5) is how many top cont
 SHAP values are in **log-odds** of the model's **raw (uncalibrated) score**: `sigmoid(expected_value + sum(shap_values))` is the raw score, and `fraud_probability` is that score after Platt calibration. Positive values push towards fraud, negative values towards legitimate. Here `V14`, `V3` and `V27` all push this transaction towards "legitimate".
 
 `expected_value` is the explainer's baseline. Because of the heavy fraud weighting used in training, it is **not** the average prediction (average transactions sit near -12 log-odds), so compare features with each other rather than with the baseline.
+
+## Review and feedback
+
+Every scored transaction (from `/predict`, `/predict/batch` and `/explain`) is stored in the prediction store (SQLite, `data/predictions.db`) with its input and the model's decision. Analysts can then confirm or correct each decision. The verdicts show how the model really performs on reviewed cases, and they become training data for retraining.
+
+**Review queue** - flagged transactions nobody has reviewed yet:
+
+```bash
+curl "http://localhost:8000/api/v1/predictions?flagged_only=true&unlabelled_only=true&limit=20"
+```
+
+Filters: `limit` (1–500, default 50), `offset`, `flagged_only`, `unlabelled_only`, `min_probability` (0–1). Each item has the stored fields of the prediction, the full `transaction`, and `feedback` (`null` until reviewed).
+
+**Record a verdict** (`201`; sending a new verdict for the same prediction replaces the old one):
+
+```bash
+curl -X POST http://localhost:8000/api/v1/feedback -H "Content-Type: application/json" \
+     -d '{"prediction_id": "88b56f4c-...", "is_fraud": true, "analyst": "ana", "note": "chargeback received"}'
+```
+
+`404` if the `prediction_id` is unknown. `503` on all review endpoints when the store is disabled (`PREDICTION_STORE_ENABLED=false`).
+
+**How the model compares with analysts** - `GET /api/v1/feedback/stats`:
+
+```json
+{
+  "predictions": 1250,
+  "overall": {"labelled": 40, "confusion_matrix": {"tp": 18, "fp": 2, "fn": 3, "tn": 17}, "precision": 0.9, "recall": 0.857},
+  "by_model_version": {"v2.1": {"labelled": 40, "...": "..."}}
+}
+```
+
+These numbers are only as representative as the reviewed sample: analysts mostly review flagged transactions, so precision is measured well and recall poorly.
 
 ## Health
 

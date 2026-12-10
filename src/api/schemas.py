@@ -94,3 +94,39 @@ class ExplanationResponse(BaseModel):
     prediction: PredictionResponse
     explanation: Dict[str, Any]
     top_features: List[FeatureContribution]
+
+
+# --- Review and feedback (Phase 7.2) -----------------------------------------
+
+
+class FeedbackRequest(BaseModel):
+    """An analyst's verdict on a scored transaction."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prediction_id: str = Field(..., min_length=1, max_length=100)
+    is_fraud: bool = Field(..., description="True = confirmed fraud, False = legitimate")
+    analyst: str | None = Field(None, max_length=100, description="Who reviewed it")
+    note: str | None = Field(None, max_length=1000)
+
+
+class FeedbackInfo(BaseModel):
+    is_fraud: bool
+    analyst: str | None
+    note: str | None
+    labelled_at: str
+
+
+class StoredPrediction(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
+    prediction_id: str
+    request_id: str | None
+    created_at: str
+    source: str = Field(..., description="single | batch | explain")
+    model_version: str
+    threshold: float
+    fraud_probability: float
+    is_fraud: bool = Field(..., description="The model's decision")
+    transaction: Dict[str, float]
+    feedback: FeedbackInfo | None = Field(None, description="The analyst's verdict, if reviewed")

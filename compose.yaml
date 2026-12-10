@@ -23,8 +23,9 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      # Audit log and app logs survive container restarts
+      # Audit log, app logs and the prediction/feedback database survive restarts
       - api_logs:/app/logs
+      - api_data:/app/data
     restart: unless-stopped
 
   prometheus:
@@ -63,5 +64,6 @@ services:
 
 volumes:
   api_logs:
+  api_data:
   prometheus_data:
   grafana_data:

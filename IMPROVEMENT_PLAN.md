@@ -250,7 +250,7 @@
 ## Phase 7 — Optional new features (after Phases 0–6)
 
 - [ ] **7.1 Streamlit (or React) dashboard:** score a transaction, show SHAP waterfall charts, live fraud-rate charts.
-- [ ] **7.2 Database:** store predictions and analyst feedback (confirmed fraud / false alarm) for retraining.
+- [x] **7.2 Database:** store predictions and analyst feedback (confirmed fraud / false alarm) for retraining.
 - [ ] **7.3 Retraining pipeline:** a scheduled job, or a protected `/admin/retrain` endpoint, that trains a new version, compares it to the current model, and promotes it only if it is better.
 - [ ] **7.4 Model registry and hot reload:** load a model version without restarting; A/B or shadow testing between versions.
 - [ ] **7.5 Streaming:** a Kafka/Redpanda consumer that scores transactions from a topic and publishes alerts (the settings for this already exist in config).
@@ -270,6 +270,25 @@
 | 6 | 5 | Runnable Docker/compose stack with monitoring |
 | 7 | 6 | Honest, consolidated docs |
 | 8 | 7 | New features |
+
+### Phase 7 results
+
+Scope chosen 2026-12-10: the feedback loop (7.2, 7.4, 7.3), the dashboard (7.1) and a richer dataset (7.6). Streaming (7.5) was skipped.
+
+**7.2 Prediction and feedback store (done 2026-12-10)**
+- `src/storage/prediction_store.py` uses SQLite through Python's built-in `sqlite3`: no new dependency, and SQLAlchemy is blocked by Smart App Control here. It runs in WAL mode, is thread-safe, and stores everything in `data/predictions.db` with two tables:
+  - `predictions`: every scored transaction from `/predict`, `/predict/batch` and `/explain`, with input, model version, threshold, score and decision. It is written in the background next to the audit log, so a storage error never fails a prediction.
+  - `feedback`: one analyst verdict per prediction, which can be replaced.
+- **New endpoints** (behind the API key):
+  - `GET /api/v1/predictions`: a review queue with `flagged_only`, `unlabelled_only` and `min_probability` filters, plus paging
+  - `GET /api/v1/predictions/{id}`
+  - `POST /api/v1/feedback`
+  - `GET /api/v1/feedback/stats`: model decisions vs. analyst verdicts as a confusion matrix, with precision and recall, per model version
+- **Settings:** `PREDICTION_STORE_ENABLED` and `PREDICTION_STORE_PATH`.
+  - Compose: a persistent `api_data` volume holds the database.
+  - AWS: the store is **off** by default, because Fargate disks are ephemeral; it needs EFS or RDS. With the store off, the review endpoints return 503.
+- **Tests:** 16 new (store: replace semantics, filters, stats, persistence across reopen, 8 concurrent writer threads; API: storage per endpoint, feedback round trip, validation, 404/503, auth). 156 pass in the dev container; mypy is clean; Terraform still validates.
+- **Verified on the real stack:** predict → feedback → **container restart** → the prediction and verdict are still there, and the stats show them.
 
 ---
 
