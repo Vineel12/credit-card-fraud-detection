@@ -120,6 +120,7 @@ Model experiments need the extra libraries in `requirements-ml.txt` (LightGBM, C
 | `python scripts/compare_models.py` | Compare 5 model families with 5-fold CV → `reports/model_comparison.md` |
 | `python scripts/tune_xgboost.py` | Optuna search, then a CV check → `reports/tuning/` |
 | `python scripts/compare_calibration.py` | Choose a calibration method → `reports/calibration_comparison.md` |
+| `python scripts/ieee_entity_features.py` | Test velocity/aggregate features on the IEEE-CIS data (separate download from Kaggle) → `reports/ieee_entity_features.md` |
 | `python -m src.retrain` | Retrain with analyst feedback; promote only if better → `reports/retrain_<version>.md` |
 | `python -m src.models.registry list` / `activate <version>` | See model versions; switch the served one (running APIs follow within 30 s) |
 | `python -m src.train --mlflow` | Also log the run (params, metrics, model, report) to MLflow; browse with `mlflow ui` |

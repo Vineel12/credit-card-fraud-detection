@@ -254,7 +254,7 @@
 - [x] **7.3 Retraining pipeline:** a scheduled job, or a protected `/admin/retrain` endpoint, that trains a new version, compares it to the current model, and promotes it only if it is better.
 - [x] **7.4 Model registry and hot reload:** load a model version without restarting; A/B or shadow testing between versions.
 - [ ] **7.5 Streaming:** a Kafka/Redpanda consumer that scores transactions from a topic and publishes alerts (the settings for this already exist in config).
-- [ ] **7.6 More realistic features:** with a dataset that has customer and merchant IDs (e.g. IEEE-CIS), add velocity and aggregate features. The PCA features here limit how much feature engineering is possible.
+- [x] **7.6 More realistic features:** with a dataset that has customer and merchant IDs (e.g. IEEE-CIS), add velocity and aggregate features. The PCA features here limit how much feature engineering is possible.
 
 ---
 
@@ -332,6 +332,27 @@ Scope chosen 2026-12-10: the feedback loop (7.2, 7.4, 7.3), the dashboard (7.1) 
   On real traffic, the Monitoring tab showed V1 PSI 1.55, because the demo sample came from the first hours of day 1. That is drift detection working as intended.
 - **Calibration fix found along the way:** scikit-learn 1.10 deprecates `LogisticRegression(C=...)`, and 1.9 deprecates `penalty`. Platt scaling is now a direct 2-parameter maximum-likelihood fit (SciPy). On v2.1's validation data it gives the same `a`, a slightly *better* likelihood (sklearn's solver stopped early), the same test log loss to 6 decimals, and identical decisions.
 - The test data written to the local prediction store during this work (308 predictions, 2 verdicts) was removed afterwards.
+
+**7.6 Velocity and aggregate features (done 2026-12-15: no clear gain)**
+- `src/models/entity_features.py`: per-entity history (counts and amounts over 1 h / 24 h / 7 d, time since the last payment, amount compared with the entity's earlier average). Every feature uses **strictly earlier** transactions only. 590,540 rows (the size of IEEE-CIS) take about 0.2 s per entity on synthetic data.
+- `scripts/ieee_entity_features.py`: compares models with and without history features, with one time split and fixed XGBoost settings. It writes `reports/ieee_entity_features.md`, with a confidence interval on the gain that resamples whole cards.
+- **Correction to the item above:** IEEE-CIS has no explicit customer or merchant ID. The card is approximated by card1 + addr1 + the day the card was first used; there is no merchant history.
+- **Tests:** 7 new: match against a naive row-by-row version, future rows change nothing, categories learned from training rows only, and the whole experiment on synthetic files in the same layout.
+- **Result** ([report](reports/ieee_entity_features.md); 590,540 transactions, trained on days 1–101, tested on days 141–183):
+
+  | Features | Val PR-AUC | Test PR-AUC | Gain (95% CI) |
+  |---|---|---|---|
+  | Original columns | 0.629 | 0.510 | – |
+  | + card history | 0.625 | 0.507 | -0.002 (-0.008 to +0.004) |
+  | + card, card1 and email history | 0.622 | 0.509 | -0.000 (-0.009 to +0.008) |
+  | Raw payment columns only | 0.390 | 0.305 | – |
+  | Raw + card, card1 and email history | 0.387 | 0.318 | +0.013 (-0.014 to +0.039) |
+
+  - **History features gave no measurable gain**, so they are not used anywhere else.
+  - The raw-column rows were added after seeing the first three, to test whether the provider's own counts and time gaps (C, D and V columns) already covered the same ground. That is **not confirmed**: without those columns the gain is larger but still within noise, and validation did not improve.
+  - Those provider columns matter a lot: without them, test PR-AUC falls from 0.51 to 0.31.
+  - Limits: the card key is a guess, 37% of test payments have no earlier payment on the same key, the settings were not tuned, and each variant was trained once.
+- **Data:** needs a Kaggle account and acceptance of the competition rules (non-commercial use, no redistribution). The files go in `data/raw/ieee/`, which git ignores. The served model is not affected.
 
 ---
 
