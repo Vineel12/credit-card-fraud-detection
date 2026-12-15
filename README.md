@@ -2,7 +2,7 @@
 
 A credit-card fraud detection service: an **XGBoost** model trained on the Kaggle credit-card dataset, served by **FastAPI** with **SHAP** explanations, Prometheus metrics, drift monitoring, Docker and an AWS (ECS Fargate) Terraform setup.
 
-On a held-out test set the model catches **84% of frauds (83 of 99) with 90% precision**: 9 false alarms among 56,863 legitimate transactions. Its probabilities are **calibrated**, so a score of 0.9 really means about a 90% chance of fraud. A single prediction takes **about 5 ms** of server time.
+On a held-out test set the model catches **78% of frauds (73 of 94) with 90% precision**: 8 false alarms among 55,039 legitimate transactions. Its probabilities are **calibrated**, so a score of 0.9 really means about a 90% chance of fraud. A single prediction takes **about 5 ms** of server time.
 
 ## Contents
 
@@ -59,19 +59,21 @@ docker compose up --build -d     # API :8000, dashboard :8501, Prometheus :9090,
 
 ## Model performance
 
-Model `v2.1`, test split (56,962 transactions, never used for training, tuning or calibration), threshold 0.193 (calibrated probability):
+Model `v2.3`, test split (55,133 transactions, never used for training, calibration or the threshold), threshold 0.321 (calibrated probability):
 
 | PR-AUC | ROC-AUC | Precision | Recall | F1 | Caught / false alarms / missed |
 |---|---|---|---|---|---|
-| **0.879** | 0.977 | **0.902** | **0.838** | 0.869 | 83 / 9 / 16 |
+| **0.824** | 0.983 | **0.901** | **0.777** | 0.834 | 73 / 8 / 21 |
 
-With 99 test frauds, recall has a 95% confidence interval of 75–90%. How the model was chosen:
+With 94 test frauds, one split is a noisy estimate: recall has a 95% confidence interval of 68–85%. **Over 10 random splits, PR-AUC averaged 0.852 ± 0.030**, with precision 0.93 and recall 0.80. Repeated transactions are removed before splitting, so no test row has a twin in training ([report](reports/deduplication.md)).
+
+How the model was chosen:
 
 - **Model family:** XGBoost beat LightGBM, random forest, CatBoost and logistic regression in 5-fold cross-validation ([comparison](reports/model_comparison.md)).
 - **Settings:** tuned with Optuna. The gain was within noise ([tuning](reports/tuning/xgb_tuning.md)).
 - **Calibration:** Platt scaling ([calibration](reports/calibration_comparison.md)).
 
-The [model card](docs/MODEL_CARD.md) has the details and limitations. It also compares v2.1 with v2.0 (equal ranking quality, different precision/recall trade-off) and with v1.0, whose precision was 0.24 before an early-stopping bug was fixed.
+The [model card](docs/MODEL_CARD.md) has the details and limitations. It also explains why v2.1's higher score (0.879) does not mean a better model. The precision of v1.0 was 0.24 before an early-stopping bug was fixed.
 
 ## Project structure
 
@@ -121,6 +123,7 @@ Model experiments need the extra libraries in `requirements-ml.txt` (LightGBM, C
 | `python scripts/tune_xgboost.py` | Optuna search, then a CV check → `reports/tuning/` |
 | `python scripts/compare_calibration.py` | Choose a calibration method → `reports/calibration_comparison.md` |
 | `python scripts/ieee_entity_features.py` | Test velocity/aggregate features on the IEEE-CIS data (separate download from Kaggle) → `reports/ieee_entity_features.md` |
+| `python scripts/compare_deduplication.py` | Measure the effect of repeated transactions over 10 splits → `reports/deduplication.md` |
 | `python -m src.retrain` | Retrain with analyst feedback; promote only if better → `reports/retrain_<version>.md` |
 | `python -m src.models.registry list` / `activate <version>` | See model versions; switch the served one (running APIs follow within 30 s) |
 | `python -m src.train --mlflow` | Also log the run (params, metrics, model, report) to MLflow; browse with `mlflow ui` |

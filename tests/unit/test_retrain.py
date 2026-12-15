@@ -112,6 +112,26 @@ def test_drops_labels_that_match_evaluation_rows(monkeypatch, setup):
     assert "30 dropped because they match validation/test rows" in report
 
 
+@pytest.mark.parametrize("deduplicated", [True, False])
+def test_rebuilds_the_split_of_the_active_model(monkeypatch, setup, deduplicated):
+    """With repeated rows in the data, the active model's own duplicate handling is used."""
+    base = pd.read_csv(setup["data"])
+    base = pd.concat([base, base.head(400)], ignore_index=True)
+    base.to_csv(setup["data"], index=False)
+    detector = FraudDetector(setup["config"])
+    detector.train(base, xgb_params={"n_estimators": 50}, calibration="platt", deduplicate=deduplicated)
+    detector.save_model(setup["models"])
+    add_feedback(setup["store"], make_synthetic_data(n_rows=100, fraud_rate=0.2, seed=8))
+    run(monkeypatch, setup)
+
+    candidate = FraudDetector(setup["config"].model_copy(update={"model_version": "v1.1"}))
+    candidate.load_model()
+    active_metrics, metrics = detector.training_metrics, candidate.training_metrics
+    assert metrics["deduplicated"] is deduplicated
+    assert metrics["split_sizes"]["test"] == active_metrics["split_sizes"]["test"]
+    assert metrics["test"]["n_fraud"] == active_metrics["test"]["n_fraud"]
+
+
 def test_dry_run_changes_nothing(monkeypatch, setup):
     add_feedback(setup["store"], make_synthetic_data(n_rows=100, seed=10))
     run(monkeypatch, setup, "--dry-run")

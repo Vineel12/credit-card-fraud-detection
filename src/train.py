@@ -2,8 +2,9 @@
 
 Examples:
     python -m src.train
-    python -m src.train --version v2.1 --threshold-strategy cost --cost-fn 200 --cost-fp 5
+    python -m src.train --version v2.4 --threshold-strategy cost --cost-fn 200 --cost-fp 5
     python -m src.train --params reports/tuning/xgb_best_params.json --calibration platt
+    python -m src.train --version v2.1 --keep-duplicates    # the v2.1 split
     python -m src.train --mlflow        # also log the run to MLflow (pip install -r requirements-ml.txt)
 
 Writes models/model_<version>.json + models/metadata_<version>.json and a
@@ -73,6 +74,11 @@ def parse_args(config: Config) -> argparse.Namespace:
         default="random",
         help="'random' = stratified; 'time' = train on the earliest, test on the latest transactions",
     )
+    parser.add_argument(
+        "--keep-duplicates",
+        action="store_true",
+        help="do not remove repeated transactions before splitting (how models up to v2.1 were trained)",
+    )
     parser.add_argument("--seed", type=int, default=config.random_state)
     parser.add_argument("--mlflow", action="store_true", help="log params, metrics and artifacts to MLflow")
     parser.add_argument("--mlflow-experiment", default="fraud-detection")
@@ -99,6 +105,8 @@ def format_report(version: str, data_path: Path, metrics: Dict[str, Any], second
             f"# Training report - {version}",
             "",
             f"- Data: `{data_path.name}`. Split: train {sizes['train']:,} / validation {sizes['validation']:,} / test {sizes['test']:,} ({metrics.get('split_strategy', 'random')} split)",
+            "- Repeated transactions: "
+            + ("removed before splitting" if metrics.get("deduplicated") else "kept"),
             f"- Training time: {seconds:.1f} s, best_iteration: {metrics['best_iteration']}",
             f"- scale_pos_weight: {spw['strategy']} ({spw['value']:.1f})",
             f"- Threshold: **{test['threshold']:.4f}**, chosen on validation by `{metrics['threshold_strategy']}` "
@@ -162,6 +170,7 @@ def log_to_mlflow(
                 "features": args.features,
                 "threshold_strategy": args.threshold_strategy,
                 "split": args.split,
+                "deduplicate": not args.keep_duplicates,
                 "calibration": args.calibration,
                 "cost_fn": args.cost_fn,
                 "cost_fp": args.cost_fp,
@@ -213,6 +222,7 @@ def main() -> None:
         cost_fp=args.cost_fp,
         calibration=args.calibration,
         split=args.split,
+        deduplicate=not args.keep_duplicates,
         xgb_params=json.loads(args.params.read_text(encoding="utf-8")) if args.params else None,
     )
     seconds = time.time() - started

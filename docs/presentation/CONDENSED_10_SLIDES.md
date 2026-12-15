@@ -1,13 +1,13 @@
 # 📊 Enterprise Fraud Detection — Ultra‑Condensed
 
-> **Note (updated 2026-12-01):** this outline was written for the original v1.0 system. Several of its numbers and features are out of date. Use these **current v2.1 figures** when presenting (sources: [MODEL_CARD.md](../MODEL_CARD.md), [IMPROVEMENT_PLAN.md](../../IMPROVEMENT_PLAN.md)):
+> **Note (updated 2026-12-15):** this outline was written for the original v1.0 system. Several of its numbers and features are out of date. Use these **current v2.3 figures** when presenting (sources: [MODEL_CARD.md](../MODEL_CARD.md), [IMPROVEMENT_PLAN.md](../../IMPROVEMENT_PLAN.md)):
 >
-> | | v1.0 (this outline) | **v2.1 (current)** |
+> | | v1.0 (this outline) | **v2.3 (current)** |
 > |---|---|---|
-> | Precision / recall (test) | 0.24 / 0.86 at threshold 0.5 | **0.90 / 0.84**, threshold chosen on validation; probabilities calibrated |
-> | PR-AUC | not reported | **0.88** (test). XGBoost beat LightGBM, random forest, CatBoost and logistic regression in 5-fold CV |
+> | Precision / recall (test) | 0.24 / 0.86 at threshold 0.5 | **0.93 / 0.80** on average over 10 random splits (0.90 / 0.78 on the shipped model's test split), threshold chosen on validation; probabilities calibrated |
+> | PR-AUC | not reported | **0.85 ± 0.03** over 10 random splits (0.82 on the shipped model's test split). XGBoost beat LightGBM, random forest, CatBoost and logistic regression in 5-fold CV |
 > | Latency | "< 100 ms" (target) | **about 5 ms** server time per prediction; 13,000–22,000 transactions/s per container in batches (measured) |
-> | Tests | 5 (1 failing) | **120+**, 96% coverage, CI |
+> | Tests | 5 (1 failing) | **200+**, 95% coverage, CI |
 > | Not built | Kafka streaming, Kubernetes, a `/train` endpoint, encryption | — still not built (see the plan's Phase 7) |
 > | Added | — | Drift monitoring (PSI), audit log, rate limiting, Grafana dashboard, AWS Terraform |
 >

@@ -331,7 +331,7 @@ def predict_fraud(transaction: TransactionData, ...):
 Training is **not** an API endpoint. It's a separate command (`python -m src.train`) that produces a new model version you can review before switching to it. Retraining automatically inside the API would mean an untested model could start making decisions.
 
 ### Storage
-There is no database. The model is a file (`models/model_v2.1.json`), and every prediction is appended to an audit log file (`logs/audit.jsonl`, one JSON object per line). A database becomes worthwhile once you need to query past predictions or store analyst feedback for retraining.
+There is no database. The model is a file (`models/model_v2.3.json`), and every prediction is appended to an audit log file (`logs/audit.jsonl`, one JSON object per line). A database becomes worthwhile once you need to query past predictions or store analyst feedback for retraining.
 
 ## 📈 Performance Considerations
 
@@ -405,15 +405,15 @@ target_value = 60   # add containers when average CPU is above 60%
 
 ## 🎯 Business Value Explained
 
-What the model does on the 56,962 test transactions it never saw during training:
+What the model does on the 55,133 test transactions it never saw during training:
 
 ```
-99 frauds      -> 83 caught, 16 missed
-56,863 normal  -> 56,854 passed, 9 wrongly flagged
+94 frauds      -> 73 caught, 21 missed
+55,039 normal  -> 55,031 passed, 8 wrongly flagged
 ```
 
 - **Precision 90%:** when it flags something, it's fraud 9 times out of 10, so reviewers don't waste much time.
-- **Recall 84%:** it catches about 5 out of 6 frauds.
+- **Recall 78%:** it catches a bit more than 3 out of 4 frauds.
 - **Calibrated:** a transaction scored at 0.9 really is fraud about 90% of the time, so the number itself is meaningful.
 - **The threshold is a business decision.** Lowering it catches more fraud but flags more legitimate customers. If you know what a missed fraud and a false alarm each cost, the training command can pick the threshold that minimises total cost (`--threshold-strategy cost`).
 

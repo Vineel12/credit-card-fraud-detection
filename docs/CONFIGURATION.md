@@ -19,7 +19,7 @@ Priority: environment variable > `.env` > default.
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
-| `MODEL_VERSION` | str | `v2.1` | Which `models/model_<version>.json` to load when there is no `models/registry.json`, and the tag `python -m src.train` saves under. Once a registry exists, its active version wins |
+| `MODEL_VERSION` | str | `v2.3` | Which `models/model_<version>.json` to load when there is no `models/registry.json`, and the tag `python -m src.train` saves under. Once a registry exists, its active version wins |
 | `MODEL_RELOAD_INTERVAL` | int, seconds | `30` | How often each API process re-reads `models/registry.json` and switches to a newly activated version. `0` = only at startup |
 | `MODEL_NAME` | str | `xgboost_fraud_detector` | Descriptive name stored in the model metadata |
 | `FRAUD_THRESHOLD` | float 0–1 | unset | **Override** for the threshold saved with the model. Leave unset unless you have a reason; retraining with `--threshold-strategy cost` is the better way to change it |

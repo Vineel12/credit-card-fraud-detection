@@ -202,6 +202,23 @@ def test_time_split_is_chronological(test_config, synthetic_df):
     assert len(train) == int(len(synthetic_df) * 0.6)
 
 
+@pytest.mark.parametrize("strategy", ["random", "time"])
+def test_deduplicated_split_has_no_twins(test_config, synthetic_df, strategy):
+    # Same transactions again at another time: twins to the model, which never sees Time
+    repeats = synthetic_df.head(200).assign(Time=synthetic_df["Time"].max() + 1)
+    df = pd.concat([synthetic_df, repeats], ignore_index=True)
+    train, val, test = FraudDetector(test_config).split_data(df, strategy, deduplicate=True)
+    combined = pd.concat([train, val, test])
+    assert len(combined) == len(synthetic_df)
+    assert not combined.duplicated(DEFAULT_FEATURES).any()
+    assert combined["Time"].max() == synthetic_df["Time"].max()  # the first copy is kept
+
+
+def test_duplicates_are_kept_by_default(test_config, synthetic_df):
+    df = pd.concat([synthetic_df, synthetic_df.head(50)], ignore_index=True)
+    assert sum(map(len, FraudDetector(test_config).split_data(df))) == len(df)
+
+
 def test_unknown_split_strategy_raises(test_config, synthetic_df):
     with pytest.raises(ValueError, match="split strategy"):
         FraudDetector(test_config).split_data(synthetic_df, "magic")

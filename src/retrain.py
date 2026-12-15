@@ -6,7 +6,7 @@
 
 Steps:
 1. Rebuild the active model's train / validation / test split of the base data
-   (same strategy, seed and sizes, read from its metadata), so the active model
+   (same strategy, seed, sizes and duplicate handling, read from its metadata), so the active model
    has never seen the test rows used for the comparison.
 2. Load analyst-labelled transactions from the prediction store. Drop any that
    are identical to a validation or test row: training on them would leak
@@ -197,8 +197,10 @@ def main() -> None:
     }
     split_config = config.model_copy(update={**split_settings, "models_dir": args.models_dir})
     split_strategy = (active.training_metrics or {}).get("split_strategy") or "random"
+    # Models up to v2.1 have no "deduplicated" entry: they kept repeated rows
+    deduplicate = bool((active.training_metrics or {}).get("deduplicated", False))
     base = pd.read_csv(args.data)
-    train_df, val_df, test_df = FraudDetector(split_config).split_data(base, split_strategy)
+    train_df, val_df, test_df = FraudDetector(split_config).split_data(base, split_strategy, deduplicate)
 
     # 2. Analyst labels
     feedback = feedback_frame(args.store)
@@ -227,6 +229,7 @@ def main() -> None:
         feature_names=active.feature_names or DEFAULT_FEATURES,
         calibration=(active.calibrator or {}).get("method", "platt"),
         split=split_strategy,
+        deduplicate=deduplicate,
         splits=(pd.concat([train_df[columns], train_feedback[columns]], ignore_index=True), val_df, test_df),
     )
     seconds = time.time() - started

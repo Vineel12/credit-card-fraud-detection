@@ -28,3 +28,13 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     add engineered features so training and serving stay in sync.
     """
     return df.copy()
+
+
+def drop_repeated_transactions(df: pd.DataFrame, target: str = "Class") -> pd.DataFrame:
+    """Keep the first of each group of rows with identical features and label.
+
+    `Time` is ignored on purpose: the model never sees it, so two rows that differ
+    only in `Time` are the same example. Left in, such twins can land in both the
+    training and test splits and make the test score look better than it is.
+    """
+    return df.drop_duplicates(subset=[*DEFAULT_FEATURES, target], keep="first")

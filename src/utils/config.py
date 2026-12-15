@@ -50,7 +50,7 @@ class Config(BaseSettings):
 
     # Model
     model_name: str = "xgboost_fraud_detector"
-    model_version: str = "v2.1"
+    model_version: str = "v2.3"
     random_state: int = 42
     test_size: float = Field(default=0.2, gt=0, lt=1)
     val_size: float = Field(default=0.2, gt=0, lt=1, description="Early stopping + threshold choice")

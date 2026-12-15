@@ -16,7 +16,7 @@ from ..monitoring.drift import build_reference
 from ..utils.config import Config
 from .calibration import apply_calibrator, calibration_summary, fit_calibrator
 from .evaluation import choose_threshold, evaluate, summarize_probabilities
-from .features import DEFAULT_FEATURES, LEGACY_FEATURES, build_features
+from .features import DEFAULT_FEATURES, LEGACY_FEATURES, build_features, drop_repeated_transactions
 
 # Used when neither FRAUD_THRESHOLD nor the model metadata provide a threshold.
 DEFAULT_FRAUD_THRESHOLD = 0.5
@@ -32,7 +32,7 @@ TRAINING_CONFIG_FIELDS = (
     "random_state",
 )
 
-# XGBoost settings, tuned with Optuna in plan item 2.8 (model v2.1; see
+# XGBoost settings, tuned with Optuna in plan item 2.8 (first used in v2.1; see
 # reports/tuning/xgb_tuning.md). Early stopping watches PR-AUC on the validation
 # split. v2.0 used: learning_rate 0.05, max_depth 6, subsample/colsample 0.8,
 # no extra regularisation, scale_pos_weight sqrt(ratio) ~ 24.
@@ -107,7 +107,7 @@ class FraudDetector:
         return X.to_numpy(dtype=float)
 
     def split_data(
-        self, df: pd.DataFrame, strategy: str = "random"
+        self, df: pd.DataFrame, strategy: str = "random", deduplicate: bool = False
     ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         """Train / validation / test split.
 
@@ -117,11 +117,17 @@ class FraudDetector:
                            latest. Closer to production, where the model always
                            scores transactions that happen after training.
 
+        deduplicate=True first removes repeated transactions, so no row of one
+        split has an identical twin in another. Models up to v2.1 were trained
+        without it; it is off by default so their splits can be rebuilt.
+
         Validation is used for early stopping, calibration and the threshold.
         Test is used exactly once, for the final report.
         """
         target = self.config.target_column
         holdout = self.config.val_size + self.config.test_size
+        if deduplicate:
+            df = drop_repeated_transactions(df, target)
         if strategy == "time":
             ordered = df.sort_values("Time", kind="stable")
             train_end = int(len(ordered) * (1 - holdout))
@@ -158,6 +164,7 @@ class FraudDetector:
         calibration: str = "none",
         split: str = "random",
         splits: Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame] | None = None,
+        deduplicate: bool = False,
     ) -> Dict[str, Any]:
         """Train, calibrate and pick the threshold on validation, report on test.
 
@@ -167,8 +174,9 @@ class FraudDetector:
         calibration: "platt", "isotonic" or "none" (see models/calibration.py).
         split: "random" (stratified) or "time" (see split_data).
         splits: ready-made (train, validation, test) frames, used by retraining to
-        keep the active model's test set; `df` is then ignored and `split` should
-        name the strategy that produced them.
+        keep the active model's test set; `df` is then ignored, and `split` and
+        `deduplicate` should describe how they were made.
+        deduplicate: remove repeated transactions before splitting (see split_data).
         """
         self.logger.info("Starting model training...")
         target = self.config.target_column
@@ -176,11 +184,11 @@ class FraudDetector:
         self.scaler = None
 
         if splits is not None:
-            # `split` still names the strategy that defined the test set, so a
-            # later retrain can rebuild exactly the same one.
+            # `split` and `deduplicate` still describe how the test set was made,
+            # so a later retrain can rebuild exactly the same one.
             train_df, val_df, test_df = splits
         else:
-            train_df, val_df, test_df = self.split_data(df, split)
+            train_df, val_df, test_df = self.split_data(df, split, deduplicate)
         X_train, y_train = self.prepare_features(train_df), train_df[target].to_numpy()
         X_val, y_val = self.prepare_features(val_df), val_df[target].to_numpy()
         X_test, y_test = self.prepare_features(test_df), test_df[target].to_numpy()
@@ -225,6 +233,7 @@ class FraudDetector:
                 "test_calibrated": calibration_summary(y_test, p_test),
             },
             "split_strategy": split,
+            "deduplicated": deduplicate,
             "split_sizes": {"train": len(train_df), "validation": len(val_df), "test": len(test_df)},
         }
         self.drift_reference = build_reference(self.raw_feature_values(train_df), self.feature_names, p_val)

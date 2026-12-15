@@ -354,6 +354,15 @@ Scope chosen 2026-12-10: the feedback loop (7.2, 7.4, 7.3), the dashboard (7.1) 
   - Limits: the card key is a guess, 37% of test payments have no earlier payment on the same key, the settings were not tuned, and each variant was trained once.
 - **Data:** needs a Kaggle account and acceptance of the competition rules (non-commercial use, no redistribution). The files go in `data/raw/ieee/`, which git ignores. The served model is not affected.
 
+**Follow-up to 7.3: repeated transactions removed, model v2.3 (done 2026-12-15)**
+- **The problem was bigger than noted above.** 1,081 rows are exact copies, but the model never sees `Time`. Ignoring it, **9,144 rows repeat an earlier one** (19 frauds). Dropping only exact copies would still have left 3.3% of test rows with a twin in training; dropping all repeats leaves none.
+- `src.train` now removes repeats before splitting (`--keep-duplicates` turns that off). The choice is saved in the model metadata, so `src.retrain` rebuilds each model's own split; models up to v2.1 keep theirs.
+- **v2.3** (same settings as v2.1): test PR-AUC 0.824, precision 0.901, recall 0.777 (73 / 8 / 21). Time split: PR-AUC 0.78, precision 0.87, recall 74%.
+- **Is it worse than v2.1 (0.879)? No.** Those are different test rows. Over 10 random splits ([report](reports/deduplication.md)), tested on the same clean rows, removing repeats changes PR-AUC by +0.002 ± 0.001. Single-split scores ranged from 0.81 to 0.89, so the honest headline is **0.852 ± 0.030**.
+- **Caveat:** the XGBoost settings were tuned on the old split, so some of v2.3's test rows were used in that tuning.
+- Version v2.2 is skipped because it was the rejected candidate of the 7.3 demo. v2.3 is the new default everywhere; docs updated.
+- **Tests:** 5 new. 203 pass in the dev container; mypy is clean.
+
 ---
 
 ## Pre-push review (2026-12-10)
